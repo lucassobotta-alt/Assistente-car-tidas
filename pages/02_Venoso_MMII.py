@@ -25,10 +25,9 @@ def _num(valor):
         return None
 
 
-def verificar_medidas_minimas(m_nome, dm, exigir_calibre_varizes=False):
+def verificar_medidas_minimas(m_nome, dm):
     """Pendências de medidas mínimas segundo o Consenso SBACV-SP/CBR 2019 (seções 6.5.2, 6.5.5 e 8.1):
-    JSF + 1 medida da VSM na coxa + 1 na perna; JSP + 2 medidas da VSP na perna; distância JSP–prega poplítea.
-    Opcionalmente (perfil Hapvida), o calibre das varizes em relação a 3 mm."""
+    JSF + 1 medida da VSM na coxa + 1 na perna; JSP + 2 medidas da VSP na perna; distância JSP–prega poplítea; e o calibre das varizes em relação a 3 mm (CEAP C2 / protocolo Hapvida)."""
     pend = []
 
     def _checa(rotulo, valor):
@@ -56,10 +55,9 @@ def verificar_medidas_minimas(m_nome, dm, exigir_calibre_varizes=False):
         if _n_perna < 2:
             pend.append(f"VSP na perna — {_n_perna} de 2 medidas")
 
-    if exigir_calibre_varizes:
-        vd = dm.get("varic_dados", {})
-        if not vd.get("sem_varizes"):
-            _checa("Calibre das varizes (Hapvida)", vd.get("calibre_max_mm", ""))
+    vd = dm.get("varic_dados", {})
+    if not vd.get("sem_varizes"):
+        _checa("Calibre das varizes (mm)", vd.get("calibre_max_mm", ""))
 
     return [f"{m_nome}: {p}" for p in pend]
 
@@ -102,15 +100,6 @@ with st.sidebar:
         "Modo de saída do laudo:",
         ["Somente DOCX", "Somente Visualização", "Visualização + DOCX"],
         index=2
-    )
-
-    st.markdown("---")
-    st.markdown("### 🏷️ Perfil do Convênio")
-    perfil_hapvida = st.toggle(
-        "Perfil Hapvida (exigir calibre das varizes vs. 3 mm)",
-        value=False,
-        help="Protocolo de autorização cirúrgica da Hapvida: o laudo deve informar se as varizes "
-             "têm calibre maior ou menor que 3 mm. Com o perfil ativo, o campo passa a ser obrigatório."
     )
 
     st.markdown("---")
@@ -1076,10 +1065,10 @@ for idx, m_nome in enumerate(membros_para_processar):
             # Calibre das varizes em relação ao limiar de 3 mm (CEAP C2 / protocolo Hapvida)
             st.markdown("**Calibre das veias varicosas (limiar de "
                         f"{LIMIARES['variz_mm']:g} mm):**".replace(".", ","))
-            _lbl_cal_var = "Maior calibre das veias varicosas (mm)" + (" — obrigatório (Hapvida)" if perfil_hapvida else " — opcional")
+            _lbl_cal_var = "Maior calibre das veias varicosas (mm)"
             varic_dados["calibre_max_mm"] = st.text_input(
                 _lbl_cal_var, "", key=f"var_calibre_max_{m_nome}",
-                help="Deixe em branco se não houver veias varicosas. Gera no laudo a frase de calibre "
+                help="Obrigatório. Se não houver veias varicosas, marque a opção abaixo. Gera no laudo a frase de calibre "
                      "superior/inferior a 3 mm."
             )
             varic_dados["sem_varizes"] = st.checkbox(
@@ -2285,12 +2274,11 @@ _pendencias = []
 if modo_laudo == "Mapeamento Venoso":
     for _m in membros_para_processar:
         if _m in dados_membros:
-            _pendencias += verificar_medidas_minimas(_m, dados_membros[_m], perfil_hapvida)
+            _pendencias += verificar_medidas_minimas(_m, dados_membros[_m])
 
 _liberar_laudo = True
 if _pendencias:
-    st.warning("⚠️ **Medidas mínimas pendentes** (Consenso SBACV-SP/CBR"
-               + (" + protocolo Hapvida" if perfil_hapvida else "") + "):\n\n"
+    st.warning("⚠️ **Medidas mínimas pendentes** (Consenso SBACV-SP/CBR):\n\n"
                + "\n\n".join(f"• {p}" for p in _pendencias))
     _liberar_laudo = st.checkbox(
         "Gerar mesmo assim (ex.: veia não caracterizada ou medida inviável)",
