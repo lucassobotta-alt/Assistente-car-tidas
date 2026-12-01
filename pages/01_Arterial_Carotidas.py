@@ -27,68 +27,109 @@ def retirar_prefixo_numerico(opcao_texto):
         return opcao_texto.split(". ", 1)[1]
     return opcao_texto
 
-def estimar_plaque_rads(opcao_texto):
-    if opcao_texto.startswith("1."):
-        return "Classificação: Plaque-RADS 1"
-    elif opcao_texto.startswith("2."):
-        return "Classificação: Plaque-RADS 2"
-    elif opcao_texto.startswith("3."):
-        return "Classificação: Plaque-RADS 3"
-    elif opcao_texto.startswith("4."):
+def estimar_plaque_rads(espessura_mm, superficie, tem_trombo=False):
+    """Carotid Plaque-RADS (Saba et al., JACC Cardiovasc Imaging 2024;17:62-75), categorias principais:
+    1 = sem placa; 2 = placa < 3 mm sem achados complicados; 3 = placa >= 3 mm sem achados complicados;
+    4 = placa complicada (ulceração/ruptura da capa fibrosa, trombo intraluminal, hemorragia intraplaca).
+    A ecogenicidade (tipo da placa) não define a categoria. Subcategorias não são atribuídas automaticamente."""
+    if superficie == "Ulcerada" or tem_trombo:
         return "Classificação: Plaque-RADS 4"
-    elif opcao_texto.startswith("5."):
-        return "Classificação: Plaque-RADS 5"
-    elif opcao_texto.startswith("6."):
-        return "Classificação: Plaque-RADS 5"
-    return None
+    if espessura_mm >= 3.0:
+        return "Classificação: Plaque-RADS 3"
+    return "Classificação: Plaque-RADS 2"
 
-# --- CLASSIFICADORES HEMODINÂMICOS ADAPTATIVOS (SBC 2023 vs NASCET) ---
-def obter_texto_hemo_continuo(estado, vps_aci, vcc, tem_placa=False, diretriz="Diretriz SBC 2023", incluir_vel=True):
+# --- CLASSIFICADORES HEMODINÂMICOS (Recomendação DIC/CBR/SBACV 2023 e SRU 2003) ---
+# Regra comum: o VPS da ACI é o critério primário e define a faixa de estenose.
+# VDF da ACI e relação VPS ACI/ACC são critérios de apoio: refinam a faixa
+# (50-59 vs 60-69; 70-79 vs 80-89), mas não mudam o grau sozinhos.
+# Discordâncias entre critérios geram alerta para o examinador (alertas_hemo).
+CRITERIO_DIC = "Recomendação DIC/CBR/SBACV 2023"
+CRITERIO_SRU = "Consenso SRU 2003"
+
+
+def _rel_aci_acc(vps_aci, vcc):
+    """Relação VPS ACI/ACC; None se a VPS da ACC não foi informada (evita divisão por ~zero)."""
+    if not vcc or vcc <= 0:
+        return None
+    return round(vps_aci / vcc, 2)
+
+
+def _fmt_num(v):
+    return f"{v:g}".replace(".", ",")
+
+
+def obter_texto_hemo_continuo(estado, vps_aci, vcc, tem_placa=False, diretriz=CRITERIO_DIC,
+                              incluir_vel=True, vdf_aci=0.0):
     if estado == "Oclusão":
         return "Oclusão", "determinando oclusão completa do vaso, caracterizada por ausência total de fluxo ao estudo Doppler pulsado e mapeamento a cores."
     elif estado == "Suboclusão":
         return "Suboclusão", "determinando suboclusão do vaso, caracterizada por estreitamento luminal severo com padrão de fluxo filiforme ('trickle flow') ao estudo Doppler."
 
-    relacao = round(vps_aci / max(vcc, 1), 2)
-    vel_aci  = f" de {vps_aci} cm/s" if incluir_vel else ""
-    vel_rel  = f" e relação artéria carótida interna / artéria carótida comum de {relacao}" if incluir_vel else ""
-    vel_rel2 = f" e relação ACI/ACC de {relacao}" if incluir_vel else ""
+    relacao = _rel_aci_acc(vps_aci, vcc)
+    tem_vdf = bool(vdf_aci and vdf_aci > 0)
 
-    if diretriz == "Diretriz SBC 2023":
+    partes = []
+    if incluir_vel:
+        partes.append(f"VPS na artéria carótida interna de {_fmt_num(vps_aci)} cm/s")
+        if tem_vdf:
+            partes.append(f"VDF de {_fmt_num(vdf_aci)} cm/s")
+        if relacao is not None:
+            partes.append(f"relação artéria carótida interna / artéria carótida comum de {_fmt_num(relacao)}")
+    det = (", caracterizada por " + (", ".join(partes[:-1]) + " e " + partes[-1] if len(partes) > 1 else partes[0])) if partes else ""
+
+    if diretriz == CRITERIO_DIC:
+        fonte = "pelos critérios da Recomendação DIC/CBR/SBACV 2023"
         if vps_aci < 140:
             if tem_placa:
-                det = f", caracterizada por velocidade de pico sistólico na artéria carótida interna{vel_aci}" if incluir_vel else ""
-                return "Estenose < 50%", f"determinando estenose leve (<50% pelos critérios da Diretriz SBC 2023){det}."
-            else:
-                return "Normal", "com fluxo bifásico anterógrado de baixa resistência, caracterizado por diástole sustentada e velocidades dentro da normalidade, compatível com irrigação de leito encefálico de baixa impedância. Não há sinais de estenose hemodinamicamente significativa."
+                return "Estenose < 50%", f"determinando estenose leve (<50% {fonte}){det}."
+            return "Normal", "com fluxo bifásico anterógrado de baixa resistência, caracterizado por diástole sustentada e velocidades dentro da normalidade, compatível com irrigação de leito encefálico de baixa impedância. Não há sinais de estenose hemodinamicamente significativa."
+        if vps_aci > 400:
+            return "Estenose > 90%", f"determinando estenose acentuada (>90% {fonte}){det}."
+        if vps_aci > 230:
+            if tem_vdf and vdf_aci > 140:
+                return "Estenose de 80-89%", f"determinando estenose acentuada (80-89% {fonte}){det}."
+            if tem_vdf:
+                return "Estenose de 70-79%", f"determinando estenose hemodinamicamente significativa (70-79% {fonte}){det}."
+            return "Estenose de 70-89%", f"determinando estenose hemodinamicamente significativa (70-89% {fonte}){det}."
+        # VPS 140-230: faixa 50-69%; VDF 70-100 ou relação 3,2-4,0 indicam 60-69%
+        apoio_60 = (tem_vdf and vdf_aci >= 70) or (relacao is not None and relacao >= 3.2)
+        if apoio_60:
+            return "Estenose de 60-69%", f"determinando estenose moderada (60-69% {fonte}){det}."
+        return "Estenose de 50-59%", f"determinando estenose moderada (50-59% {fonte}){det}."
 
-        if vps_aci > 400 or relacao > 5.0:
-            det = f", caracterizada por acentuada elevação das velocidades de fluxo com VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose > 90%", f"determinando estenose acentuada (>90% pelos critérios da Diretriz SBC 2023){det}."
-        elif 230 < vps_aci <= 400 or relacao > 4.0:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose de 70-89%", f"determinando estenose hemodinamicamente significativa (70-89% pelos critérios da Diretriz SBC 2023){det}."
-        elif 3.2 <= relacao <= 4.0:
-            det = f", caracterizada por relação artéria carótida interna / artéria carótida comum de {relacao}{' e VPS na artéria carótida interna' + vel_aci if incluir_vel else ''}" if incluir_vel else ""
-            return "Estenose de 60-69%", f"determinando estenose moderada (60-69% pelos critérios da Diretriz SBC 2023){det}."
-        else:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose de 50-59%", f"determinando estenose moderada (50-59% pelos critérios da Diretriz SBC 2023){det}."
+    # Consenso SRU 2003 (Grant et al., Radiology 2003) — graduação pelo método NASCET
+    fonte = "pelos critérios do Consenso SRU 2003"
+    if vps_aci < 125:
+        if tem_placa:
+            return "Estenose < 50%", f"determinando estenose leve (<50% {fonte}){det}."
+        return "Normal", "apresentando padrão de velocidades normais ao estudo Doppler, sem critérios para estenose hemodinamicamente significativa."
+    if vps_aci > 230:
+        return "Estenose ≥ 70%", f"determinando estenose severa (≥70% {fonte}){det}."
+    return "Estenose de 50-69%", f"determinando estenose moderada (50-69% {fonte}){det}."
 
-    else:  # Critérios Clássicos do NASCET
-        if vps_aci < 125:
-            if tem_placa:
-                det = f", com VPS na artéria carótida interna{vel_aci}" if incluir_vel else ""
-                return "Estenose < 50%", f"determinando estenose leve (<50% pelos critérios do Consenso NASCET){det}."
-            else:
-                return "Normal", "apresentando padrão de velocidades normais ao estudo Doppler, sem critérios para estenose hemodinâmica pelo Consenso NASCET."
 
-        if vps_aci >= 230 or relacao >= 4.0:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel2}" if incluir_vel else ""
-            return "Estenose ≥ 70%", f"determinando estenose severa (≥70% pelos critérios do Consenso NASCET){det}."
-        else:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel2}" if incluir_vel else ""
-            return "Estenose de 50-69%", f"determinando estenose moderada (50-69% pelos critérios do Consenso NASCET){det}."
+def alertas_hemo(lado, estado, vps_aci, vcc, vdf_aci, diretriz=CRITERIO_DIC):
+    """Alertas de consistência para o examinador (não entram no laudo)."""
+    if estado != "Pérvia (Calcular por Velocidade)" or not vps_aci:
+        return []
+    al = []
+    limiar_50 = 140 if diretriz == CRITERIO_DIC else 125
+    relacao = _rel_aci_acc(vps_aci, vcc)
+    if relacao is None and vps_aci >= limiar_50:
+        al.append(f"{lado}: VPS da ACC não informada — relação ACI/ACC não calculada.")
+    if vps_aci <= 230:
+        if relacao is not None and relacao > 4.0:
+            al.append(f"{lado}: relação ACI/ACC de {_fmt_num(relacao)} (>4,0) com VPS ≤230 cm/s — critérios discordantes; "
+                      "o grau foi definido pelo VPS. Considere VPS baixa na ACC (débito, lesão proximal).")
+        if vdf_aci and vdf_aci > 100:
+            al.append(f"{lado}: VDF de {_fmt_num(vdf_aci)} cm/s (>100) com VPS ≤230 cm/s — critérios discordantes; "
+                      "o grau foi definido pelo VPS.")
+    if vps_aci < limiar_50 and ((relacao is not None and relacao >= 2.0) or (vdf_aci and vdf_aci >= 40)):
+        al.append(f"{lado}: VPS <{limiar_50} cm/s com relação ou VDF elevadas — critérios discordantes; "
+                  "o grau foi definido pelo VPS.")
+    if 230 < vps_aci <= 400 and relacao is not None and relacao > 5.0:
+        al.append(f"{lado}: relação ACI/ACC >5,0 sugere estenose >90%, mas VPS ≤400 cm/s — o grau foi definido pelo VPS.")
+    return al
 
 def texto_tortuosidade_report(na):
     seg = na['segmento']
@@ -146,7 +187,11 @@ with st.sidebar:
     
     # 1. Parâmetros Científicos / Diretrizes
     st.markdown("### 📚 Critérios Científicos")
-    diretriz_selecionada = "Diretriz SBC 2023"
+    diretriz_selecionada = st.selectbox(
+        "Critério de graduação da estenose da ACI:", [CRITERIO_DIC, CRITERIO_SRU], index=0,
+        help="DIC/CBR/SBACV 2023: faixas de 10% (50-59, 60-69, 70-79, 80-89, >90%). "
+             "SRU 2003: <50%, 50-69%, ≥70%. Em ambos, o VPS da ACI define o grau; VDF e relação ACI/ACC são critérios de apoio."
+    )
     st.markdown(
         "**Diretrizes de referência:**<br>"
         "📄 <a href='https://abccardiol.org/article/atualizacao-da-recomendacao-para-avaliacao-da-doenca-das-arterias-carotidas-e-vertebrais-pela-ultrassonografia-vascular-dic-cbr-sbacv-2023/' target='_blank'>"
@@ -205,6 +250,7 @@ with st.sidebar:
         st.session_state.w_estado_aci_dir = "Pérvia (Calcular por Velocidade)"
         st.session_state.w_vps_aci_dir = 0.0
         st.session_state.w_vcc_dir = 0.0
+        st.session_state.w_vdf_aci_dir = 0.0
         st.session_state.w_ace_dir = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_dir = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_dir = 0.0
@@ -212,6 +258,7 @@ with st.sidebar:
         st.session_state.w_estado_aci_esq = "Pérvia (Calcular por Velocidade)"
         st.session_state.w_vps_aci_esq = 0.0
         st.session_state.w_vcc_esq = 0.0
+        st.session_state.w_vdf_aci_esq = 0.0
         st.session_state.w_ace_esq = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_esq = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_esq = 0.0
@@ -263,7 +310,10 @@ with col_hemo_dir:
     cmi_dir = st.number_input("CMI Artéria Carótida Comum Direita (mm)", min_value=0.0, max_value=5.0, value=0.4, step=0.1, key="w_cmi_dir")
     estado_aci_dir = st.selectbox("Estado da Artéria Carótida Interna Direita", ["Pérvia (Calcular por Velocidade)", "Suboclusão", "Oclusão"], key="w_estado_aci_dir")
     vps_aci_dir = st.number_input("VPS Artéria Carótida Interna Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_aci_dir")
-    vcc_dir = st.number_input("VPS Artéria Carótida Comum Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_dir")
+    vdf_aci_dir = st.number_input("VDF Artéria Carótida Interna Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vdf_aci_dir",
+                                  help="Critério de apoio. Opcional; necessário para distinguir 70-79% de 80-89%.")
+    vcc_dir = st.number_input("VPS Artéria Carótida Comum Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_dir",
+                                 help="Necessária para a relação ACI/ACC. Medir na ACC distal, 2–3 cm abaixo da bifurcação.")
     ace_dir = st.selectbox("Artéria Carótida Externa Direita", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_dir")
     espectro_vert_dir = st.selectbox("Espectro Artéria Vertebral Direita", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_dir")
     vps_vert_dir = st.number_input("VPS Artéria Vertebral Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_dir")
@@ -273,7 +323,10 @@ with col_hemo_esq:
     cmi_esq = st.number_input("CMI Artéria Carótida Comum Esquerda (mm)", min_value=0.0, max_value=5.0, value=0.4, step=0.1, key="w_cmi_esq")
     estado_aci_esq = st.selectbox("Estado da Artéria Carótida Interna Esquerda", ["Pérvia (Calcular por Velocidade)", "Suboclusão", "Oclusão"], key="w_estado_aci_esq")
     vps_aci_esq = st.number_input("VPS Artéria Carótida Interna Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_aci_esq")
-    vcc_esq = st.number_input("VPS Artéria Carótida Comum Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_esq")
+    vdf_aci_esq = st.number_input("VDF Artéria Carótida Interna Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vdf_aci_esq",
+                                  help="Critério de apoio. Opcional; necessário para distinguir 70-79% de 80-89%.")
+    vcc_esq = st.number_input("VPS Artéria Carótida Comum Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_esq",
+                                 help="Necessária para a relação ACI/ACC. Medir na ACC distal, 2–3 cm abaixo da bifurcação.")
     ace_esq = st.selectbox("Artéria Carótida Externa Esquerda", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_esq")
     espectro_vert_esq = st.selectbox("Espectro Artéria Vertebral Esquerda", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_esq")
     vps_vert_esq = st.number_input("VPS Artéria Vertebral Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_esq")
@@ -377,7 +430,7 @@ with st.expander("3. Lesões Estruturais Incipientes (Alterações Precoces ≤ 
 
 st.markdown("---")
 
-with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.0 mm)"):
+with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 mm)"):
     c_vaso, c_loc = st.columns(2)
     with c_vaso:
         vaso_selecionado = st.selectbox("Selecione a Artéria:", [
@@ -391,7 +444,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        composicao = st.selectbox("Composição / Tipo da Placa (Plaque-RADS):", [
+        composicao = st.selectbox("Composição / Tipo da Placa (ecogenicidade):", [
             "1. Placa calcificada",
             "2. Placa uniformemente ecogênica (fibrosa estável)",
             "3. Placa predominantemente ecogênica (fibrosa)",
@@ -399,8 +452,11 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
             "5. Placa predominantemente anecogênica",
             "6. Placa uniformemente anecogênica sem cápsula fibrosa definida"
         ])
-        usar_plaque_rads = st.toggle("Deseja estimar e incluir a classificação Plaque-RADS?", value=False)
-        espessura = st.number_input("Espessura Máxima (mm):", min_value=2.0, max_value=20.0, value=2.5, step=0.1)
+        usar_plaque_rads = st.toggle("Deseja estimar e incluir a classificação Plaque-RADS?", value=False,
+                                     help="Calculada pela espessura (< 3 mm = 2; ≥ 3 mm = 3) e por achados complicados "
+                                          "(superfície ulcerada ou trombo adjacente = 4).")
+        espessura = st.number_input("Espessura Máxima (mm):", min_value=1.6, max_value=20.0, value=2.5, step=0.1,
+                                    help="Abaixo de 1,6 mm, registre em Lesões Estruturais Incipientes (≤ 1,5 mm).")
     with c2:
         superficie = st.selectbox("Superfície:", ["Regular", "Irregular", "Ulcerada"])
         profundidade_ulcura = st.text_input("Nicho Ulceroso:", placeholder="Ex: medindo 1.2 mm") if superficie == "Ulcerada" else ""
@@ -415,7 +471,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
         if tem_trombo: achados_texto_lista.append("trombo adjacente")
         if tem_fluxo: achados_texto_lista.append("fluxo intraplaca")
         if tem_calc_intra: achados_texto_lista.append("calcificação intraplaca")
-        pr_estimado = estimar_plaque_rads(composicao) if usar_plaque_rads else None
+        pr_estimado = estimar_plaque_rads(espessura, superficie, tem_trombo) if usar_plaque_rads else None
         composicao_limpa = retirar_prefixo_numerico(composicao)
         nova_placa = {
             "vaso": vaso_selecionado, "localizacao": localizacao_selecionada, "culpada_hemo": culpada_hemo,
@@ -483,12 +539,17 @@ st.markdown("---")
 gerar_laudo = st.button("🚀 Gerar Laudo Clínico Completo", use_container_width=True)
 
 # --- MOTOR DE GERAÇÃO TEXTUAL ADAPTATIVO & FORMATADOR ---
+_alertas_hemo = (alertas_hemo("ACI direita", estado_aci_dir, vps_aci_dir, vcc_dir, vdf_aci_dir, diretriz_selecionada)
+                 + alertas_hemo("ACI esquerda", estado_aci_esq, vps_aci_esq, vcc_esq, vdf_aci_esq, diretriz_selecionada))
+if _alertas_hemo:
+    st.warning("⚠️ **Conferir critérios hemodinâmicos:**\n\n" + "\n\n".join(f"• {a}" for a in _alertas_hemo))
+
 if gerar_laudo:
     tem_placa_aci_dir = any("interna direita" in p['vaso'].lower() for p in st.session_state.lista_placas)
     tem_placa_aci_esq = any("interna esquerda" in p['vaso'].lower() for p in st.session_state.lista_placas)
 
-    status_aci_dir_limpo, sufixo_hemo_aci_dir = obter_texto_hemo_continuo(estado_aci_dir, vps_aci_dir, vcc_dir, tem_placa_aci_dir, diretriz_selecionada, incluir_velocidades)
-    status_aci_esq_limpo, sufixo_hemo_aci_esq = obter_texto_hemo_continuo(estado_aci_esq, vps_aci_esq, vcc_esq, tem_placa_aci_esq, diretriz_selecionada, incluir_velocidades)
+    status_aci_dir_limpo, sufixo_hemo_aci_dir = obter_texto_hemo_continuo(estado_aci_dir, vps_aci_dir, vcc_dir, tem_placa_aci_dir, diretriz_selecionada, incluir_velocidades, vdf_aci_dir)
+    status_aci_esq_limpo, sufixo_hemo_aci_esq = obter_texto_hemo_continuo(estado_aci_esq, vps_aci_esq, vcc_esq, tem_placa_aci_esq, diretriz_selecionada, incluir_velocidades, vdf_aci_esq)
 
     # Override hemodinâmico quando tortuosidade é a causa da aceleração focal
     tort_hemo_aci_dir = next((na for na in st.session_state.lesoes_nao_ateromatosas
@@ -750,7 +811,6 @@ if gerar_laudo:
     tem_achado = False
     cmi_alterado = (cmi_dir > 0.9 or cmi_esq > 0.9)
     tem_placa = len(st.session_state.lista_placas) > 0
-    maior_que_plaque_rads_2 = any(p['espessura'] > 2.0 for p in st.session_state.lista_placas)
 
     if cmi_dir > 0.9 and cmi_esq > 0.9:
         impressao_linhas.append("– Espessamento do complexo médio-intimal bilateralmente.")
@@ -815,8 +875,8 @@ if gerar_laudo:
 
     _STATUS_HEMO_SIG = {
         "Oclusão", "Suboclusão",
-        "Estenose de 50-59%", "Estenose de 60-69%", "Estenose de 70-89%", "Estenose > 90%",
-        "Estenose ≥ 70%",
+        "Estenose de 50-59%", "Estenose de 60-69%", "Estenose de 70-79%", "Estenose de 80-89%",
+        "Estenose de 70-89%", "Estenose > 90%", "Estenose de 50-69%", "Estenose ≥ 70%",
         "Tortuosidade com Repercussão Hemodinâmica",
         "Sinal de Roubo Latente da Subclávia", "Sinal de Roubo Parcial da Subclávia",
         "Sinal de Roubo Total da Subclávia", "Estenose de Vertebral (>50%)"
