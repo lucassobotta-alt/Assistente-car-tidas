@@ -598,6 +598,37 @@ if gerar_laudo:
     elif vps_aci_esq == 0.0 and estado_aci_esq == "Pérvia (Calcular por Velocidade)":
         status_aci_esq_limpo = "Velocidade Não Informada"
 
+    # --- Placa responsável pela estenose da origem da ACI (bulbo/bifurcação/ACI) ---
+    # O bulbo (seio carotídeo) corresponde, na maioria dos casos, à origem da ACI; a estenose
+    # bulbar é graduada pelos critérios de velocidade da ACI (NASCET/DIC 2023/SRU).
+    _SEM_ESTENOSE = {"Normal", "Estenose < 50%", "Velocidade Não Informada", "Tortuosidade com Repercussão Hemodinâmica"}
+
+    def _placas_origem_aci(lado):  # lado: "direit" / "esquerd"
+        alvos = (f"bulbo carotídeo {lado}", f"bifurcação carotídea {lado}", f"carótida interna {lado}")
+        return [p for p in st.session_state.lista_placas if any(a in p['vaso'].lower() for a in alvos)]
+
+    def _culpada_origem(lado, status):
+        if status in _SEM_ESTENOSE:
+            return None
+        cands = _placas_origem_aci(lado)
+        if not cands:
+            return None
+        for p in cands:
+            if p.get('culpada_hemo'):
+                return p
+        for p in cands:
+            if "carótida interna" in p['vaso'].lower():
+                return p
+        return cands[0]
+
+    culpada_origem_dir = _culpada_origem("direit", status_aci_dir_limpo)
+    culpada_origem_esq = _culpada_origem("esquerd", status_aci_esq_limpo)
+
+    def _hemo_placa_origem(p, culpada, sufixo, lado_txt):
+        if culpada is not None and p is culpada:
+            return f", acometendo a origem da artéria carótida interna {lado_txt} e {sufixo}"
+        return ", sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+
     # Texto de fluxo normal para usar quando há placa mas sem velocidade informada
     _, _txt_fluxo_normal = obter_texto_hemo_continuo("Pérvia (Calcular por Velocidade)", 0, 0, False, diretriz_selecionada, incluir_velocidades)
     txt_fluxo_normal_aci = _txt_fluxo_normal.lstrip("com ")
@@ -695,12 +726,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo direito" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_dir, sufixo_hemo_aci_dir, 'direita')}"
         tem_achado_bulbo_dir = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Na bifurcação carotídea direita: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Na bifurcação carotídea direita: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_dir, sufixo_hemo_aci_dir, 'direita')}"
         tem_achado_bulbo_dir = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "bulbo" in c['topografia']:
@@ -714,6 +745,10 @@ if gerar_laudo:
         txt_bulbo_dir += " Sem evidências de placas ou alterações estruturais."
 
     placas_aci_dir = [p for p in st.session_state.lista_placas if "interna direita" in p['vaso'].lower()]
+    if (culpada_origem_dir is not None and "carótida interna" not in culpada_origem_dir['vaso'].lower()
+            and estado_aci_dir == "Pérvia (Calcular por Velocidade)"):
+        _loc = "do bulbo carotídeo" if "bulbo" in culpada_origem_dir['vaso'].lower() else "da bifurcação carotídea"
+        sufixo_hemo_aci_dir = f"com aceleração de fluxo em sua origem atribuída à placa {_loc} descrita acima."
     nas_aci_dir = [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Direito" and "interna" in x['vaso'].lower()]
     calcs_aci_dir = [c for c in st.session_state.calcificacoes_isoladas if c['lado'] == "Direito" and "interna" in c['topografia']]
     incs_aci_dir = [x for x in st.session_state.lesoes_incipientes if "interna direita" in x['vaso'].lower()]
@@ -781,12 +816,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo esquerdo" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_esq, sufixo_hemo_aci_esq, 'esquerda')}"
         tem_achado_bulbo_esq = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_esq, sufixo_hemo_aci_esq, 'esquerda')}"
         tem_achado_bulbo_esq = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "bulbo" in c['topografia']:
@@ -800,6 +835,10 @@ if gerar_laudo:
         txt_bulbo_esq += " Sem evidências de placas ou alterações estruturais."
 
     placas_aci_esq = [p for p in st.session_state.lista_placas if "interna esquerda" in p['vaso'].lower()]
+    if (culpada_origem_esq is not None and "carótida interna" not in culpada_origem_esq['vaso'].lower()
+            and estado_aci_esq == "Pérvia (Calcular por Velocidade)"):
+        _loc = "do bulbo carotídeo" if "bulbo" in culpada_origem_esq['vaso'].lower() else "da bifurcação carotídea"
+        sufixo_hemo_aci_esq = f"com aceleração de fluxo em sua origem atribuída à placa {_loc} descrita acima."
     nas_aci_esq = [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Esquerdo" and "interna" in x['vaso'].lower()]
     calcs_aci_esq = [c for c in st.session_state.calcificacoes_isoladas if c['lado'] == "Esquerdo" and "interna" in c['topografia']]
     incs_aci_esq = [x for x in st.session_state.lesoes_incipientes if "interna esquerda" in x['vaso'].lower()]
@@ -863,8 +902,22 @@ if gerar_laudo:
     for p in st.session_state.lista_placas:
         tem_achado = True
         v_nome = p['vaso'].lower()
-        if "interna" in v_nome:
-            status_hemo = status_aci_dir_limpo if "direita" in v_nome else status_aci_esq_limpo
+        _dir = "direit" in v_nome
+        _culp = culpada_origem_dir if _dir else culpada_origem_esq
+        _origem_aci = any(k in v_nome for k in ("bulbo carotídeo", "bifurcação carotídea", "carótida interna"))
+        _nota_origem = ""
+        if _origem_aci and _culp is not None:
+            # há estenose significativa na origem da ACI: só a placa responsável recebe o grau
+            if p is _culp:
+                status_hemo = status_aci_dir_limpo if _dir else status_aci_esq_limpo
+                if "carótida interna" not in v_nome:
+                    _nota_origem = f" (origem da artéria carótida interna {'direita' if _dir else 'esquerda'})"
+            else:
+                status_hemo = "Velocidade Não Informada"
+        elif "interna" in v_nome:
+            status_hemo = status_aci_dir_limpo if _dir else status_aci_esq_limpo
+        elif _origem_aci:
+            status_hemo = "Velocidade Não Informada"
         else:
             status_hemo = "Velocidade Não Informada" if not p['culpada_hemo'] else "Estenose de 50-59%"
 
@@ -879,14 +932,14 @@ if gerar_laudo:
         risk_note = f", com achados sugestivos de risco de instabilidade plaqueária ({pr_str})" if pr_num >= 4 else ""
 
         if "Oclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando oclusão completa {_da} {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando oclusão completa {_da} {v_nome}{_nota_origem}{risk_note}.")
         elif "Suboclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando suboclusão {_da} {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando suboclusão {_da} {v_nome}{_nota_origem}{risk_note}.")
         elif "Normal" in status_hemo or "< 50%" in status_hemo or "Velocidade Não Informada" in status_hemo or "Tortuosidade" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma{_difusa} discreta {_na} {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} discreta {_na} {v_nome}{_nota_origem}{risk_note}.")
         else:
             pct = status_hemo.replace('Estenose de ', '').replace('Estenose ', '')
-            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando estenose de {pct} {_na} {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando estenose de {pct} {_na} {v_nome}{_nota_origem}{risk_note}.")
 
     has_bulbo_dir = any(c['lado'] == "Direito" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
     has_bulbo_esq = any(c['lado'] == "Esquerdo" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
