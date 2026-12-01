@@ -16,6 +16,51 @@ LIMIARES = {
     "refluxo_profundo_distal_s": 0.5,  # demais veias profundas
 }
 
+
+def _num(valor):
+    """Converte texto de medida ('4,2' ou '4.2') em float; retorna None se vazio ou inválido."""
+    try:
+        return float(str(valor).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+
+
+def verificar_medidas_minimas(m_nome, dm):
+    """Pendências de medidas mínimas segundo o Consenso SBACV-SP/CBR 2019 (seções 6.5.2, 6.5.5 e 8.1):
+    JSF + 1 medida da VSM na coxa + 1 na perna; JSP + 2 medidas da VSP na perna; distância JSP–prega poplítea; e o calibre das varizes em relação a 3 mm (CEAP C2 / protocolo Hapvida)."""
+    pend = []
+
+    def _checa(rotulo, valor):
+        v = str(valor).strip()
+        if not v:
+            pend.append(f"{rotulo} — não preenchido")
+        elif _num(v) is None:
+            pend.append(f"{rotulo} — valor não numérico ('{v}')")
+
+    vm = dm.get("vsm_mapeamento", {})
+    if "Pérvia" in vm.get("status_geral", ""):
+        _checa("JSF (mm)", dm.get("jsf_mm", ""))
+        if not any(str(dm.get(k, "")).strip() for k in ("vsm_prox_coxa", "vsm_med_coxa", "vsm_dist_coxa")):
+            pend.append("VSM na coxa — nenhuma medida")
+        if not any(str(dm.get(k, "")).strip() for k in ("vsm_prox_perna", "vsm_med_perna", "vsm_dist_perna")):
+            pend.append("VSM na perna — nenhuma medida")
+
+    vsp = dm.get("vsp_dados_input", {})
+    if "Ausente" not in vsp.get("status_geral", ""):
+        if vsp.get("jsp_status") != "Ausente":
+            _checa("JSP (mm)", dm.get("jsp_mm", ""))
+            if vsp.get("jsp_prega_pos") != "ao nível" and not str(vsp.get("jsp_prega_cm", "")).strip():
+                pend.append("Distância JSP – prega poplítea — não preenchida")
+        _n_perna = sum(1 for k in ("vsp_med_perna_diam", "vsp_inf_perna_diam") if str(dm.get(k, "")).strip())
+        if _n_perna < 2:
+            pend.append(f"VSP na perna — {_n_perna} de 2 medidas")
+
+    vd = dm.get("varic_dados", {})
+    if not vd.get("sem_varizes"):
+        _checa("Calibre das varizes (mm)", vd.get("calibre_max_mm", ""))
+
+    return [f"{m_nome}: {p}" for p in pend]
+
 def _campos_face_regiao_lado(m_nome, key_prefix, face_options=None):
     face_options = face_options or ["medial", "lateral", "anterior", "posterior"]
     fc1, fc2, fc3 = st.columns(3)
@@ -490,6 +535,10 @@ for idx, m_nome in enumerate(membros_para_processar):
             # Mensurações da Veia Safena Magna
             if "Pérvia" in vsm_status_geral:
                 st.markdown("**Mensurações da Veia Safena Magna (Diâmetros em mm):**")
+                st.caption("Mínimo do consenso: JSF + 1 medida na coxa + 1 na perna, com ou sem refluxo. "
+                           "No refluxo segmentar com dilatação, medir também o segmento doente (proximal e distal). "
+                           "Medida AP no plano axial, incluindo a parede, no tronco — nunca em ponto de escoamento "
+                           "de variz ou seio valvar incompetente.")
                 cm1, cm2, cm3, cm4 = st.columns(4)
                 with cm1: jsf_mm = st.text_input("Junção safenofemoral (mm):", "", key=f"jsf_mm_{m_nome}")
                 with cm2: vsm_prox_coxa = st.text_input("Terço proximal da coxa (mm):", "", key=f"prox_c_{m_nome}")
@@ -625,12 +674,25 @@ for idx, m_nome in enumerate(membros_para_processar):
 
             if "Ausente" not in vsp_status_geral:
                 st.markdown("**Mensurações da Veia Safena Parva (Diâmetros em mm):**")
+                st.caption("Mínimo do consenso: JSP + 2 medidas na perna + distância da JSP à prega poplítea.")
                 cp1, cp2, cp3, cp4 = st.columns(4)
                 label_jsp_dinamico = "Extensão de coxa (mm):" if vsp_dados_form.get("jsp_status") == "Ausente" else "Junção safenopoplítea (mm):"
                 with cp1: vsp_dados_form["jsp_mm"] = st.text_input(label_jsp_dinamico, "", key=f"jsp_mm_{m_nome}")
                 with cp2: vsp_dados_form["vsp_crossa"] = st.text_input("Crossa da safena parva (mm):", "", key=f"crossa_{m_nome}")
                 with cp3: vsp_dados_form["vsp_med_perna_diam"] = st.text_input("Terço médio da perna (mm):", "", key=f"med_per_{m_nome}")
                 with cp4: vsp_dados_form["vsp_inf_perna_diam"] = st.text_input("Terço inferior da perna (mm):", "", key=f"inf_per_{m_nome}")
+                if vsp_dados_form.get("jsp_status") != "Ausente":
+                    cpd1, cpd2 = st.columns(2)
+                    with cpd1:
+                        vsp_dados_form["jsp_prega_cm"] = st.text_input(
+                            "Distância JSP – prega poplítea (cm):", "", key=f"jsp_prega_cm_{m_nome}",
+                            help="Exigido pelo Consenso SBACV-SP/CBR 2019 (seções 6.5.5 e 8.1)."
+                        )
+                    with cpd2:
+                        vsp_dados_form["jsp_prega_pos"] = st.radio(
+                            "JSP em relação à prega:", ["acima", "abaixo", "ao nível"],
+                            horizontal=True, key=f"jsp_prega_pos_{m_nome}"
+                        )
 
             vsp_dados_input = vsp_dados_form
             jsp_mm = vsp_dados_form.get("jsp_mm", "")
@@ -999,6 +1061,19 @@ for idx, m_nome in enumerate(membros_para_processar):
                 varic_dados["opt1_reticulares"] = opt1_reticulares
                 varic_dados["opt2_extrassaf"] = opt2_extrassaf
                 varic_dados["reticulares_lista"] = reticulares_coletadas
+
+            # Calibre das varizes em relação ao limiar de 3 mm (CEAP C2 / protocolo Hapvida)
+            st.markdown("**Calibre das veias varicosas (limiar de "
+                        f"{LIMIARES['variz_mm']:g} mm):**".replace(".", ","))
+            _lbl_cal_var = "Maior calibre das veias varicosas (mm)"
+            varic_dados["calibre_max_mm"] = st.text_input(
+                _lbl_cal_var, "", key=f"var_calibre_max_{m_nome}",
+                help="Obrigatório. Se não houver veias varicosas, marque a opção abaixo. Gera no laudo a frase de calibre "
+                     "superior/inferior a 3 mm."
+            )
+            varic_dados["sem_varizes"] = st.checkbox(
+                "Ausência de veias varicosas neste membro", key=f"var_ausentes_{m_nome}"
+            )
 
             st.markdown("---")
 
@@ -1858,6 +1933,15 @@ def construir_laudo_word(membros_lista, dados_m_dict):
                 add_p("Medidas da veia safena parva:", space_before=4, space_after=4)
                 for lbl, val in medidas_vsp_ativas: add_p(f" {val} mm", bold_pre=lbl, bullet=True)
 
+            # Distância da JSP à prega poplítea (Consenso SBACV-SP/CBR)
+            _jsp_cm = str(vsp_d.get("jsp_prega_cm", "")).strip()
+            _jsp_pos = vsp_d.get("jsp_prega_pos", "acima")
+            if vsp_d.get("jsp_status") != "Ausente":
+                if _jsp_pos == "ao nível":
+                    add_p("Junção safenopoplítea situada ao nível da prega poplítea.", space_before=4)
+                elif _jsp_cm:
+                    add_p(f"Junção safenopoplítea situada a {_jsp_cm} cm {_jsp_pos} da prega poplítea.", space_before=4)
+
         # 2.3 VEIAS PERFURANTES INCOMPETENTES
         if dm["perfurantes_lista"]:
             for p_dados in dm["perfurantes_lista"]:
@@ -1903,6 +1987,19 @@ def construir_laudo_word(membros_lista, dados_m_dict):
                 add_p(_ret_ach.get("texto", ""), space_before=6)
                 if _ret_ach.get("conclusao"):
                     conclusoes_lista.append((m_nome, _ret_ach["conclusao"]))
+
+        # Calibre das varizes vs. limiar de 3 mm (CEAP C2 / protocolo Hapvida)
+        _lim_var = LIMIARES["variz_mm"]
+        _lim_var_txt = f"{_lim_var:g}".replace(".", ",")
+        _cal_var_raw = str(vd.get("calibre_max_mm", "")).strip()
+        _cal_var = _num(_cal_var_raw)
+        if _cal_var is not None:
+            _comp = "superior" if _cal_var > _lim_var else ("igual" if _cal_var == _lim_var else "inferior")
+            add_p(f"As veias varicosas descritas apresentam calibre máximo de {_cal_var_raw} mm, "
+                  f"{_comp} a {_lim_var_txt} mm.", space_before=6)
+        elif vd.get("sem_varizes"):
+            add_p(f"Não se caracterizam veias varicosas (calibre igual ou superior a {_lim_var_txt} mm) neste membro.",
+                  space_before=6)
 
         # 2.5 VARIZES EXTRASSAFÊNICAS (item 2 do mapeamento de varizes superficiais)
         _CONCLUSAO_PELVICA = "Varizes do membro inferior com alimentação de origem pélvica. Junções safeno-femoral e safeno-poplítea continentes."
@@ -2172,11 +2269,27 @@ def _exibir_doc(doc, buf, nome_arquivo, label_download):
                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                            use_container_width=True)
 
+# --- CHECAGEM DAS MEDIDAS MÍNIMAS (Consenso SBACV-SP/CBR) ---
+_pendencias = []
+if modo_laudo == "Mapeamento Venoso":
+    for _m in membros_para_processar:
+        if _m in dados_membros:
+            _pendencias += verificar_medidas_minimas(_m, dados_membros[_m])
+
+_liberar_laudo = True
+if _pendencias:
+    st.warning("⚠️ **Medidas mínimas pendentes** (Consenso SBACV-SP/CBR):\n\n"
+               + "\n\n".join(f"• {p}" for p in _pendencias))
+    _liberar_laudo = st.checkbox(
+        "Gerar mesmo assim (ex.: veia não caracterizada ou medida inviável)",
+        key="ignorar_pendencias_medidas"
+    )
+
 col_btn1, col_btn2 = st.columns(2)
 
 _lbl_btn_laudo = "🔍 Gerar Laudo de Rastreio de TVP" if modo_laudo == "Rastreio de TVP" else "🚀 Gerar Laudo Venoso Completo"
 with col_btn1:
-    gerar_laudo_btn = st.button(_lbl_btn_laudo, use_container_width=True)
+    gerar_laudo_btn = st.button(_lbl_btn_laudo, use_container_width=True, disabled=not _liberar_laudo)
 
 with col_btn2:
     gerar_cart_btn = st.button("🗺️ Gerar Cartografia Venosa", use_container_width=True, type="secondary",
