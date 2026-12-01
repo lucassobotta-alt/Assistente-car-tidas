@@ -50,6 +50,38 @@ def desc_placa(p, comp):
     return f"placa de ateroma focal {comp} medindo {p['espessura']} mm de espessura"
 
 
+def classificar_estenose_acc(p):
+    """Estenose da artéria carótida comum (Recomendação DIC/CBR/SBACV 2023, seção 5.6):
+    os critérios de velocidade da ACI NÃO se aplicam à ACC. Para estenose > 50%, usa-se a razão
+    VPS no ponto da estenose / VPS pré-estenótica > 2; a redução luminal é avaliada pelo modo B
+    e pelo Doppler colorido/power (corte transversal).
+    Retorna (status, frase) ou (None, None) se não houver dados."""
+    vps_pre = p.get("acc_vps_pre") or 0
+    vps_est = p.get("acc_vps_est") or 0
+    red_b = p.get("acc_reducao_b") or 0
+    if vps_pre > 0 and vps_est > 0:
+        razao = round(vps_est / vps_pre, 2)
+        r_txt = f"{razao:g}".replace(".", ",")
+        det = (f"razão de {r_txt} entre a VPS no ponto de estenose, de {vps_est:g} cm/s, "
+               f"e a VPS pré-estenótica, de {vps_pre:g} cm/s").replace(".", ",")
+        if red_b:
+            det += f", com redução luminal estimada de {red_b:g}% ao modo B/Doppler colorido"
+        if razao > 2.0:
+            return "Estenose ≥ 50%", f", determinando estenose superior a 50% ({det}; critério da Recomendação DIC/CBR/SBACV 2023)."
+        return "Estenose < 50%", f", determinando estenose inferior a 50% ({det}; critério da Recomendação DIC/CBR/SBACV 2023)."
+    if red_b:
+        st_ = "Estenose ≥ 50%" if red_b >= 50 else "Estenose < 50%"
+        cmp_ = "superior" if red_b >= 50 else "inferior"
+        return st_, (f", determinando redução luminal estimada de {red_b:g}% ao modo B/Doppler colorido "
+                     f"(estenose {cmp_} a 50%).")
+    return None, None
+
+
+def _hemo_placa_acc(p):
+    _, frase = classificar_estenose_acc(p)
+    return frase or ", sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+
+
 # --- CLASSIFICADORES HEMODINÂMICOS (Recomendação DIC/CBR/SBACV 2023 e SRU 2003) ---
 # Regra comum: o VPS da ACI é o critério primário e define a faixa de estenose.
 # VDF da ACI e relação VPS ACI/ACC são critérios de apoio: refinam a faixa
@@ -454,6 +486,20 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Focais ou Difusas �
 
     culpada_hemo = st.toggle("Esta lesão determina estenose significativa?", value=False, key="culpada_placa")
 
+    acc_vps_pre, acc_vps_est, acc_reducao_b = 0.0, 0.0, 0.0
+    if "carótida comum" in vaso_selecionado.lower():
+        st.caption("Estenose da carótida comum (DIC/CBR/SBACV 2023): os critérios de velocidade da ACI não se aplicam. "
+                   "Estenose > 50% quando a VPS no ponto de estenose for mais que o dobro da VPS pré-estenótica. "
+                   "Deixe em branco se a placa não reduz a luz.")
+        c_acc1, c_acc2, c_acc3 = st.columns(3)
+        with c_acc1:
+            acc_vps_pre = st.number_input("VPS pré-estenótica (cm/s):", min_value=0.0, value=0.0, step=5.0, key="acc_vps_pre")
+        with c_acc2:
+            acc_vps_est = st.number_input("VPS no ponto de estenose (cm/s):", min_value=0.0, value=0.0, step=5.0, key="acc_vps_est")
+        with c_acc3:
+            acc_reducao_b = st.number_input("Redução luminal modo B/cor (%) — opcional:", min_value=0.0, max_value=99.0,
+                                            value=0.0, step=5.0, key="acc_red_b")
+
     c_morf1, c_morf2, c_morf3 = st.columns(3)
     with c_morf1:
         morfologia = st.radio(
@@ -504,6 +550,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Focais ou Difusas �
             "composicao_texto": composicao_limpa, "superficie_texto": superficie, "profundidade_ulcura": profundidade_ulcura,
             "espessura": espessura, "achados_adicionais": achados_texto_lista,
             "morfologia": morfologia, "distribuicao": distribuicao, "extensao_mm": extensao_mm.strip(),
+            "acc_vps_pre": acc_vps_pre, "acc_vps_est": acc_vps_est, "acc_reducao_b": acc_reducao_b,
             "plaque_rads": pr_estimado
         }
         if nova_placa not in st.session_state.lista_placas:
@@ -706,7 +753,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_dir = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_dir += f" Identifica-se {desc_placa(p, comp_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_dir += f" Identifica-se {desc_placa(p, comp_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_acc(p)}"
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "comum" in c['topografia']:
             txt_comum_dir += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -796,7 +843,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_esq += f" Identifica-se {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_esq += f" Identifica-se {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_acc(p)}"
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "comum" in c['topografia']:
             txt_comum_esq += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -918,8 +965,11 @@ if gerar_laudo:
             status_hemo = status_aci_dir_limpo if _dir else status_aci_esq_limpo
         elif _origem_aci:
             status_hemo = "Velocidade Não Informada"
+        elif "carótida comum" in v_nome:
+            _st_acc, _ = classificar_estenose_acc(p)
+            status_hemo = "Estenose > 50%" if _st_acc == "Estenose ≥ 50%" else "Velocidade Não Informada"
         else:
-            status_hemo = "Velocidade Não Informada" if not p['culpada_hemo'] else "Estenose de 50-59%"
+            status_hemo = "Velocidade Não Informada"
 
         _masc = v_nome.startswith("bulbo")
         _na, _da = ("no", "do") if _masc else ("na", "da")
@@ -939,7 +989,8 @@ if gerar_laudo:
             impressao_linhas.append(f"– Placa de ateroma{_difusa} discreta {_na} {v_nome}{_nota_origem}{risk_note}.")
         else:
             pct = status_hemo.replace('Estenose de ', '').replace('Estenose ', '')
-            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando estenose de {pct} {_na} {v_nome}{_nota_origem}{risk_note}.")
+            pct_frase = "estenose superior a 50%" if pct == "> 50%" else f"estenose de {pct}"
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando {pct_frase} {_na} {v_nome}{_nota_origem}{risk_note}.")
 
     has_bulbo_dir = any(c['lado'] == "Direito" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
     has_bulbo_esq = any(c['lado'] == "Esquerdo" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
@@ -971,7 +1022,9 @@ if gerar_laudo:
         status_aci_esq_limpo in _STATUS_HEMO_SIG or
         _status_vert_dir_chk in _STATUS_HEMO_SIG or
         _status_vert_esq_chk in _STATUS_HEMO_SIG or
-        any(na.get('hemo') for na in st.session_state.lesoes_nao_ateromatosas)
+        any(na.get('hemo') for na in st.session_state.lesoes_nao_ateromatosas) or
+        any(classificar_estenose_acc(p)[0] == "Estenose ≥ 50%" for p in st.session_state.lista_placas
+            if "carótida comum" in p['vaso'].lower())
     )
     if not _tem_hemo_sig:
         impressao_linhas.append("– Parâmetros compatíveis com ausência de lesões hemodinamicamente significativas no território arterial carotídeo-vertebral extracraniano.")
