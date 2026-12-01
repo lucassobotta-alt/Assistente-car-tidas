@@ -16,6 +16,8 @@ LIMIARES = {
     "refluxo_profundo_distal_s": 0.5,  # demais veias profundas
 }
 
+_AUSENCIA_TVP = "Ausência de trombose venosa profunda."
+
 
 def _num(valor):
     """Converte texto de medida ('4,2' ou '4.2') em float; retorna None se vazio ou inválido."""
@@ -543,7 +545,7 @@ for idx, m_nome in enumerate(membros_para_processar):
                 with cm1: jsf_mm = st.text_input("Junção safenofemoral (mm):", "", key=f"jsf_mm_{m_nome}")
                 with cm2: vsm_prox_coxa = st.text_input("Terço proximal da coxa (mm):", "", key=f"prox_c_{m_nome}")
                 with cm3: vsm_med_coxa = st.text_input("Terço médio da coxa (mm):", "", key=f"med_c_{m_nome}")
-                with cm4: vsm_dist_coxa = st.text_input("Terço distal da coxa (mm):", "", key=f"dist_c_{m_nome}")
+                with cm4: vsm_dist_coxa = st.text_input("Terço distal da coxa (joelho) (mm):", "", key=f"dist_c_{m_nome}")
                 cm5, cm6, cm7 = st.columns(3)
                 with cm5: vsm_prox_perna = st.text_input("Terço proximal da perna (mm):", "", key=f"prox_p_{m_nome}")
                 with cm6: vsm_med_perna = st.text_input("Terço médio da perna (mm):", "", key=f"med_p_{m_nome}")
@@ -1761,6 +1763,7 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         add_p("SISTEMA VENOSO PROFUNDO", space_after=6)
         if dm["svp"]["status"] == "Normal":
             add_p("As veias femoral comum, femoral, poplítea, tibiais posteriores e fibulares apresentam-se pérvias, compressíveis, com fluxo fásico com a respiração e competentes, sem sinais de refluxo patológico ou trombose.")
+            conclusoes_lista.append((m_nome, _AUSENCIA_TVP))
         else:
             _svp_tipo = dm["svp"].get("tipo", "Alteração")
             _svp_veias = dm["svp"].get("veias", [])
@@ -1859,7 +1862,7 @@ def construir_laudo_word(membros_lista, dados_m_dict):
 
         # Impressão das Medidas da VSM
         if "Pérvia" in vm.get("status_geral", ""):
-            medidas_vsm = [("Junção safenofemoral:", dm['jsf_mm']), ("Terço proximal da coxa:", dm['vsm_prox_coxa']), ("Terço médio da coxa:", dm['vsm_med_coxa']), ("Terço distal da coxa:", dm['vsm_dist_coxa']), ("Terço proximal da perna:", dm['vsm_prox_perna']), ("Terço médio da perna:", dm['vsm_med_perna']), ("Terço distal da perna:", dm['vsm_dist_perna'])]
+            medidas_vsm = [("Junção safenofemoral:", dm['jsf_mm']), ("Terço proximal da coxa:", dm['vsm_prox_coxa']), ("Terço médio da coxa:", dm['vsm_med_coxa']), ("Terço distal da coxa (joelho):", dm['vsm_dist_coxa']), ("Terço proximal da perna:", dm['vsm_prox_perna']), ("Terço médio da perna:", dm['vsm_med_perna']), ("Terço distal da perna:", dm['vsm_dist_perna'])]
             medidas_vsm_ativas = [(lbl, val) for lbl, val in medidas_vsm if str(val).strip()]
             if medidas_vsm_ativas:
                 add_p("Medidas da veia safena magna:", space_before=6, space_after=4)
@@ -2193,19 +2196,30 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         doc.add_page_break()
     add_p("⸻", space_after=12)
     add_p("IMPRESSÃO DIAGNÓSTICA", space_after=6)
-    if not conclusoes_lista:
+    vistas = set()
+    conclusoes_unicas = []
+    for m_origem, c_txt in conclusoes_lista:
+        chave = (m_origem, c_txt)
+        if chave not in vistas:
+            vistas.add(chave)
+            conclusoes_unicas.append(chave)
+    _bilateral = formato_exame == "Bilateral (Laudo Único)"
+
+    # Sistema venoso profundo sem alterações: "Ausência de trombose venosa profunda." (primeira linha)
+    _membros_sem_tvp = [m for m, c in conclusoes_unicas if c == _AUSENCIA_TVP]
+    _outras = [(m, c) for m, c in conclusoes_unicas if c != _AUSENCIA_TVP]
+    if _bilateral and len(_membros_sem_tvp) == len(membros_lista) > 1:
+        add_p("Ausência de trombose venosa profunda bilateralmente.", bullet=True)
+    else:
+        for m_origem in _membros_sem_tvp:
+            prefixo = f"[{m_origem}] " if _bilateral else ""
+            add_p(f"{prefixo}{_AUSENCIA_TVP}", bullet=True)
+
+    if not _outras:
         add_p("Veias safenas magna e parva competentes, sem evidências de refluxo hemodinamicamente significativo.", bullet=True)
     else:
-        vistas = set()
-        conclusoes_unicas = []
-        for m_origem, c_txt in conclusoes_lista:
-            chave = (m_origem, c_txt)
-            if chave not in vistas:
-                vistas.add(chave)
-                conclusoes_unicas.append(chave)
-                
-        for m_origem, conclusao_txt in conclusoes_unicas:
-            prefixo = f"[{m_origem}] " if formato_exame == "Bilateral (Laudo Único)" else ""
+        for m_origem, conclusao_txt in _outras:
+            prefixo = f"[{m_origem}] " if _bilateral else ""
             add_p(f"{prefixo}{conclusao_txt}", bullet=True)
 
     if incluir_obs_pelvica:
