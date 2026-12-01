@@ -38,6 +38,18 @@ def estimar_plaque_rads(espessura_mm, superficie, tem_trombo=False):
         return "Classificação: Plaque-RADS 3"
     return "Classificação: Plaque-RADS 2"
 
+def desc_placa(p, comp):
+    """Descrição da placa conforme morfologia (ASE 2020 / DIC-CBR-SBACV 2023):
+    focal (protrusa) = espessamento focal que protrui para a luz;
+    difusa = espessamento parietal aterosclerótico difuso >= 1,5 mm (excêntrico ou concêntrico)."""
+    if p.get("morfologia") == "Difusa":
+        extras = [(p.get("distribuicao") or "excêntrica").lower()]
+        if p.get("extensao_mm"):
+            extras.append(f"extensão longitudinal de {p['extensao_mm']} mm")
+        return f"placa de ateroma difusa {comp} ({', '.join(extras)}), medindo {p['espessura']} mm de espessura máxima"
+    return f"placa de ateroma focal {comp} medindo {p['espessura']} mm de espessura"
+
+
 # --- CLASSIFICADORES HEMODINÂMICOS (Recomendação DIC/CBR/SBACV 2023 e SRU 2003) ---
 # Regra comum: o VPS da ACI é o critério primário e define a faixa de estenose.
 # VDF da ACI e relação VPS ACI/ACC são critérios de apoio: refinam a faixa
@@ -430,7 +442,7 @@ with st.expander("3. Lesões Estruturais Incipientes (Alterações Precoces ≤ 
 
 st.markdown("---")
 
-with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 mm)"):
+with st.expander("4. Mapeamento de Placas Ateroscleróticas (Focais ou Difusas ≥ 1.5 mm)"):
     c_vaso, c_loc = st.columns(2)
     with c_vaso:
         vaso_selecionado = st.selectbox("Selecione a Artéria:", [
@@ -441,6 +453,20 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 
         localizacao_selecionada = st.selectbox("Localização / Segmento:", ["terço proximal", "terço médio", "terço distal", "segmento total/bifurcação"], key="local_placa")
 
     culpada_hemo = st.toggle("Esta lesão determina estenose significativa?", value=False, key="culpada_placa")
+
+    c_morf1, c_morf2, c_morf3 = st.columns(3)
+    with c_morf1:
+        morfologia = st.radio(
+            "Morfologia da placa:", ["Focal", "Difusa"], horizontal=True, key="morf_placa",
+            help="ASE 2020: focal (protrusa) = espessamento focal aterosclerótico que protrui para a luz; "
+                 "difusa = espessamento parietal aterosclerótico difuso com espessura ≥ 1,5 mm em qualquer segmento."
+        )
+    distribuicao, extensao_mm = None, ""
+    if morfologia == "Difusa":
+        with c_morf2:
+            distribuicao = st.radio("Distribuição:", ["Excêntrica", "Concêntrica"], horizontal=True, key="distr_placa")
+        with c_morf3:
+            extensao_mm = st.text_input("Extensão longitudinal (mm) — opcional:", "", key="ext_placa")
 
     c1, c2, c3 = st.columns(3)
     with c1:
@@ -455,8 +481,8 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 
         usar_plaque_rads = st.toggle("Deseja estimar e incluir a classificação Plaque-RADS?", value=False,
                                      help="Calculada pela espessura (< 3 mm = 2; ≥ 3 mm = 3) e por achados complicados "
                                           "(superfície ulcerada ou trombo adjacente = 4).")
-        espessura = st.number_input("Espessura Máxima (mm):", min_value=1.6, max_value=20.0, value=2.5, step=0.1,
-                                    help="Abaixo de 1,6 mm, registre em Lesões Estruturais Incipientes (≤ 1,5 mm).")
+        espessura = st.number_input("Espessura Máxima (mm):", min_value=1.5, max_value=20.0, value=2.5, step=0.1,
+                                    help="Placa difusa: espessamento parietal ≥ 1,5 mm (ASE 2020). Espessamentos menores vão em Lesões Estruturais Incipientes.")
     with c2:
         superficie = st.selectbox("Superfície:", ["Regular", "Irregular", "Ulcerada"])
         profundidade_ulcura = st.text_input("Nicho Ulceroso:", placeholder="Ex: medindo 1.2 mm") if superficie == "Ulcerada" else ""
@@ -477,6 +503,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 
             "vaso": vaso_selecionado, "localizacao": localizacao_selecionada, "culpada_hemo": culpada_hemo,
             "composicao_texto": composicao_limpa, "superficie_texto": superficie, "profundidade_ulcura": profundidade_ulcura,
             "espessura": espessura, "achados_adicionais": achados_texto_lista,
+            "morfologia": morfologia, "distribuicao": distribuicao, "extensao_mm": extensao_mm.strip(),
             "plaque_rads": pr_estimado
         }
         if nova_placa not in st.session_state.lista_placas:
@@ -486,7 +513,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas > 1.5 
     if st.session_state.lista_placas:
         for idx, p in enumerate(st.session_state.lista_placas):
             pr_tag = f" | {p['plaque_rads']}" if p['plaque_rads'] else ""
-            st.write(f"`Item {idx+1:02d}` **{p['vaso']}** ({p['localizacao']}) — {p['composicao_texto']} | {p['espessura']} mm ({p['superficie_texto'].lower()}){pr_tag}.")
+            st.write(f"`Item {idx+1:02d}` **{p['vaso']}** ({p['localizacao']}) — {p.get('morfologia', 'Focal')} | {p['composicao_texto']} | {p['espessura']} mm ({p['superficie_texto'].lower()}){pr_tag}.")
         if st.button("❌ Limpar Lista de Placas"):
             st.session_state.lista_placas = []
             st.rerun()
@@ -648,7 +675,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_dir = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_dir += f" Identifica-se placa de ateroma {comp_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_dir += f" Identifica-se {desc_placa(p, comp_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "comum" in c['topografia']:
             txt_comum_dir += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -668,12 +695,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo direito" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Apresenta placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
         tem_achado_bulbo_dir = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Na bifurcação carotídea direita: placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Na bifurcação carotídea direita: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
         tem_achado_bulbo_dir = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "bulbo" in c['topografia']:
@@ -696,7 +723,7 @@ if gerar_laudo:
             p = placas_aci_dir[0]
             suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
             comp_aci_dir = p['composicao_texto'].lower().removeprefix("placa ")
-            txt_aci_dir = f"Artéria carótida interna direita apresentando placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
+            txt_aci_dir = f"Artéria carótida interna direita apresentando {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
         else:
             txt_aci_dir = f"Artéria carótida interna direita {sufixo_hemo_aci_dir}"
     elif placas_aci_dir:
@@ -704,9 +731,9 @@ if gerar_laudo:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_aci_dir = p['composicao_texto'].lower().removeprefix("placa ")
         if vps_aci_dir == 0.0 and not tort_hemo_aci_dir:
-            txt_aci_dir = f"Artéria carótida interna direita pérvia. Apresenta placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
+            txt_aci_dir = f"Artéria carótida interna direita pérvia. Apresenta {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
         else:
-            txt_aci_dir = f"Artéria carótida interna direita pérvia, apresentando placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
+            txt_aci_dir = f"Artéria carótida interna direita pérvia, apresentando {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
     else:
         txt_aci_dir = f"Artéria carótida interna direita pérvia, {sufixo_hemo_aci_dir}"
     for inc in incs_aci_dir:
@@ -734,7 +761,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_esq += f" Identifica-se placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_esq += f" Identifica-se {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "comum" in c['topografia']:
             txt_comum_esq += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -754,12 +781,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo esquerdo" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Apresenta placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
         tem_achado_bulbo_esq = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
         tem_achado_bulbo_esq = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "bulbo" in c['topografia']:
@@ -782,7 +809,7 @@ if gerar_laudo:
             p = placas_aci_esq[0]
             suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
             comp_aci_esq = p['composicao_texto'].lower().removeprefix("placa ")
-            txt_aci_esq = f"Artéria carótida interna esquerda apresentando placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
+            txt_aci_esq = f"Artéria carótida interna esquerda apresentando {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
         else:
             txt_aci_esq = f"Artéria carótida interna esquerda {sufixo_hemo_aci_esq}"
     elif placas_aci_esq:
@@ -790,9 +817,9 @@ if gerar_laudo:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_aci_esq = p['composicao_texto'].lower().removeprefix("placa ")
         if vps_aci_esq == 0.0 and not tort_hemo_aci_esq:
-            txt_aci_esq = f"Artéria carótida interna esquerda pérvia. Apresenta placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
+            txt_aci_esq = f"Artéria carótida interna esquerda pérvia. Apresenta {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
         else:
-            txt_aci_esq = f"Artéria carótida interna esquerda pérvia, apresentando placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
+            txt_aci_esq = f"Artéria carótida interna esquerda pérvia, apresentando {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
     else:
         txt_aci_esq = f"Artéria carótida interna esquerda pérvia, {sufixo_hemo_aci_esq}"
     for inc in incs_aci_esq:
@@ -841,6 +868,9 @@ if gerar_laudo:
         else:
             status_hemo = "Velocidade Não Informada" if not p['culpada_hemo'] else "Estenose de 50-59%"
 
+        _masc = v_nome.startswith("bulbo")
+        _na, _da = ("no", "do") if _masc else ("na", "da")
+        _difusa = " difusa" if p.get("morfologia") == "Difusa" else ""
         pr_str = p.get('plaque_rads') or ""
         try:
             pr_num = int(pr_str.split("Plaque-RADS")[1].strip()) if "Plaque-RADS" in pr_str else 0
@@ -849,14 +879,14 @@ if gerar_laudo:
         risk_note = f", com achados sugestivos de risco de instabilidade plaqueária ({pr_str})" if pr_num >= 4 else ""
 
         if "Oclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma determinando oclusão completa da {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando oclusão completa {_da} {v_nome}{risk_note}.")
         elif "Suboclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma determinando suboclusão da {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando suboclusão {_da} {v_nome}{risk_note}.")
         elif "Normal" in status_hemo or "< 50%" in status_hemo or "Velocidade Não Informada" in status_hemo or "Tortuosidade" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma discreta na {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} discreta {_na} {v_nome}{risk_note}.")
         else:
             pct = status_hemo.replace('Estenose de ', '').replace('Estenose ', '')
-            impressao_linhas.append(f"– Placa de ateroma determinando estenose de {pct} na {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando estenose de {pct} {_na} {v_nome}{risk_note}.")
 
     has_bulbo_dir = any(c['lado'] == "Direito" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
     has_bulbo_esq = any(c['lado'] == "Esquerdo" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
