@@ -82,6 +82,22 @@ def _hemo_placa_acc(p):
     return frase or ", sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
 
 
+def texto_ostial_acc(sinais, lado_txt):
+    """Frase para suspeita de lesão ostial/proximal da ACC por sinais indiretos (origem não insonável)."""
+    mapa = {
+        "Onda amortecida (tardus-parvus)": "onda de padrão amortecido, do tipo tardus-parvus",
+        "Velocidades reduzidas em relação ao lado contralateral": "velocidades reduzidas em relação ao lado contralateral",
+        "Turbulência no segmento cervical proximal": "turbulência no segmento cervical proximal",
+    }
+    itens = [mapa[x] for x in sinais if x in mapa]
+    if not itens:
+        return ""
+    lista = itens[0] if len(itens) == 1 else ", ".join(itens[:-1]) + " e " + itens[-1]
+    return (f" Observam-se sinais indiretos de possível lesão estenótica ostial/proximal da artéria carótida comum "
+            f"{lado_txt} ({lista}), em segmento não acessível à insonação direta. Sugere-se complementação "
+            f"com angiotomografia ou angiorressonância.")
+
+
 # --- CLASSIFICADORES HEMODINÂMICOS (Recomendação DIC/CBR/SBACV 2023 e SRU 2003) ---
 # Regra comum: o VPS da ACI é o critério primário e define a faixa de estenose.
 # VDF da ACI e relação VPS ACI/ACC são critérios de apoio: refinam a faixa
@@ -298,6 +314,7 @@ with st.sidebar:
         st.session_state.w_ace_dir = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_dir = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_dir = 0.0
+        st.session_state.w_ostial_acc_dir = []
         st.session_state.w_cmi_esq = 0.4
         st.session_state.w_estado_aci_esq = "Pérvia (Calcular por Velocidade)"
         st.session_state.w_vps_aci_esq = 0.0
@@ -306,6 +323,7 @@ with st.sidebar:
         st.session_state.w_ace_esq = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_esq = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_esq = 0.0
+        st.session_state.w_ostial_acc_esq = []
         st.toast("🔄 Todos os dados clínicos foram limpos!")
         st.rerun()
 
@@ -361,6 +379,12 @@ with col_hemo_dir:
     ace_dir = st.selectbox("Artéria Carótida Externa Direita", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_dir")
     espectro_vert_dir = st.selectbox("Espectro Artéria Vertebral Direita", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_dir")
     vps_vert_dir = st.number_input("VPS Artéria Vertebral Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_dir")
+    ostial_acc_dir = st.multiselect(
+        "Sinais indiretos de lesão ostial/proximal da ACC direita (origem não insonável):",
+        ["Onda amortecida (tardus-parvus)", "Velocidades reduzidas em relação ao lado contralateral", "Turbulência no segmento cervical proximal"], key="w_ostial_acc_dir",
+        help="A origem da ACC (sobretudo a esquerda, que nasce do arco aórtico) costuma não ser acessível ao ultrassom. "
+             "Marque os sinais observados no segmento cervical; o laudo sugere angiotomografia ou angiorressonância."
+    )
 
 with col_hemo_esq:
     st.header("LADO ESQUERDO")
@@ -374,6 +398,12 @@ with col_hemo_esq:
     ace_esq = st.selectbox("Artéria Carótida Externa Esquerda", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_esq")
     espectro_vert_esq = st.selectbox("Espectro Artéria Vertebral Esquerda", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_esq")
     vps_vert_esq = st.number_input("VPS Artéria Vertebral Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_esq")
+    ostial_acc_esq = st.multiselect(
+        "Sinais indiretos de lesão ostial/proximal da ACC esquerda (origem não insonável):",
+        ["Onda amortecida (tardus-parvus)", "Velocidades reduzidas em relação ao lado contralateral", "Turbulência no segmento cervical proximal"], key="w_ostial_acc_esq",
+        help="A origem da ACC (sobretudo a esquerda, que nasce do arco aórtico) costuma não ser acessível ao ultrassom. "
+             "Marque os sinais observados no segmento cervical; o laudo sugere angiotomografia ou angiorressonância."
+    )
 
 st.markdown("---")
 
@@ -741,7 +771,9 @@ if gerar_laudo:
 
     # --- CONSTRUÇÃO DOS PARÁGRAFOS DO RELATÓRIO ---
 
-    txt_comum_dir = f"Artéria carótida comum direita pérvia, com diâmetro e trajeto conservados, apresentando fluxo bifásico anterógrado de baixa resistência. Espessura do complexo médio-intimal: {cmi_dir} mm."
+    _fluxo_acc_dir = "apresentando fluxo anterógrado" if ostial_acc_dir else "apresentando fluxo bifásico anterógrado de baixa resistência"
+    txt_comum_dir = f"Artéria carótida comum direita pérvia, com diâmetro e trajeto conservados, {_fluxo_acc_dir}. Espessura do complexo médio-intimal: {cmi_dir} mm."
+    txt_comum_dir += texto_ostial_acc(ostial_acc_dir, "direita")
     for na in [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Direito" and "comum" in x['vaso'].lower()]:
         if na.get('categoria') == 'tortuosidade':
             txt_comum_dir += " " + texto_tortuosidade_report(na)
@@ -831,7 +863,9 @@ if gerar_laudo:
 
     # --- LADO ESQUERDO ---
     
-    txt_comum_esq = f"Artéria carótida comum esquerda pérvia, com diâmetro e trajeto conservados, apresentando fluxo bifásico anterógrado de baixa resistência. Espessura do complexo médio-intimal: {cmi_esq} mm."
+    _fluxo_acc_esq = "apresentando fluxo anterógrado" if ostial_acc_esq else "apresentando fluxo bifásico anterógrado de baixa resistência"
+    txt_comum_esq = f"Artéria carótida comum esquerda pérvia, com diâmetro e trajeto conservados, {_fluxo_acc_esq}. Espessura do complexo médio-intimal: {cmi_esq} mm."
+    txt_comum_esq += texto_ostial_acc(ostial_acc_esq, "esquerda")
     for na in [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Esquerdo" and "comum" in x['vaso'].lower()]:
         if na.get('categoria') == 'tortuosidade':
             txt_comum_esq += " " + texto_tortuosidade_report(na)
@@ -935,6 +969,12 @@ if gerar_laudo:
         impressao_linhas.append("– Espessamento do complexo médio-intimal à esquerda.")
         tem_achado = True
 
+    for _lado_txt, _sinais in [("direita", ostial_acc_dir), ("esquerda", ostial_acc_esq)]:
+        if _sinais:
+            impressao_linhas.append(f"– Sinais indiretos de possível lesão estenótica ostial/proximal da artéria carótida comum {_lado_txt}. "
+                                    "Sugere-se complementação com angiotomografia ou angiorressonância.")
+            tem_achado = True
+
     for na in st.session_state.lesoes_nao_ateromatosas:
         tem_achado = True
         if na.get('categoria') == 'tortuosidade':
@@ -1026,7 +1066,7 @@ if gerar_laudo:
         any(classificar_estenose_acc(p)[0] == "Estenose ≥ 50%" for p in st.session_state.lista_placas
             if "carótida comum" in p['vaso'].lower())
     )
-    if not _tem_hemo_sig:
+    if not _tem_hemo_sig and not (ostial_acc_dir or ostial_acc_esq):
         impressao_linhas.append("– Parâmetros compatíveis com ausência de lesões hemodinamicamente significativas no território arterial carotídeo-vertebral extracraniano.")
 
 
