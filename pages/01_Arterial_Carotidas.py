@@ -27,68 +27,169 @@ def retirar_prefixo_numerico(opcao_texto):
         return opcao_texto.split(". ", 1)[1]
     return opcao_texto
 
-def estimar_plaque_rads(opcao_texto):
-    if opcao_texto.startswith("1."):
-        return "Classificação: Plaque-RADS 1"
-    elif opcao_texto.startswith("2."):
-        return "Classificação: Plaque-RADS 2"
-    elif opcao_texto.startswith("3."):
-        return "Classificação: Plaque-RADS 3"
-    elif opcao_texto.startswith("4."):
+def estimar_plaque_rads(espessura_mm, superficie, tem_trombo=False):
+    """Carotid Plaque-RADS (Saba et al., JACC Cardiovasc Imaging 2024;17:62-75), categorias principais:
+    1 = sem placa; 2 = placa < 3 mm sem achados complicados; 3 = placa >= 3 mm sem achados complicados;
+    4 = placa complicada (ulceração/ruptura da capa fibrosa, trombo intraluminal, hemorragia intraplaca).
+    A ecogenicidade (tipo da placa) não define a categoria. Subcategorias não são atribuídas automaticamente."""
+    if superficie == "Ulcerada" or tem_trombo:
         return "Classificação: Plaque-RADS 4"
-    elif opcao_texto.startswith("5."):
-        return "Classificação: Plaque-RADS 5"
-    elif opcao_texto.startswith("6."):
-        return "Classificação: Plaque-RADS 5"
-    return None
+    if espessura_mm >= 3.0:
+        return "Classificação: Plaque-RADS 3"
+    return "Classificação: Plaque-RADS 2"
 
-# --- CLASSIFICADORES HEMODINÂMICOS ADAPTATIVOS (SBC 2023 vs NASCET) ---
-def obter_texto_hemo_continuo(estado, vps_aci, vcc, tem_placa=False, diretriz="Diretriz SBC 2023", incluir_vel=True):
+def desc_placa(p, comp):
+    """Descrição da placa conforme morfologia (ASE 2020 / DIC-CBR-SBACV 2023):
+    focal (protrusa) = espessamento focal que protrui para a luz;
+    difusa = espessamento parietal aterosclerótico difuso >= 1,5 mm (excêntrico ou concêntrico)."""
+    if p.get("morfologia") == "Difusa":
+        extras = [(p.get("distribuicao") or "excêntrica").lower()]
+        if p.get("extensao_mm"):
+            extras.append(f"extensão longitudinal de {p['extensao_mm']} mm")
+        return f"placa de ateroma difusa {comp} ({', '.join(extras)}), medindo {p['espessura']} mm de espessura máxima"
+    return f"placa de ateroma focal {comp} medindo {p['espessura']} mm de espessura"
+
+
+def classificar_estenose_acc(p):
+    """Estenose da artéria carótida comum (Recomendação DIC/CBR/SBACV 2023, seção 5.6):
+    os critérios de velocidade da ACI NÃO se aplicam à ACC. Para estenose > 50%, usa-se a razão
+    VPS no ponto da estenose / VPS pré-estenótica > 2; a redução luminal é avaliada pelo modo B
+    e pelo Doppler colorido/power (corte transversal).
+    Retorna (status, frase) ou (None, None) se não houver dados."""
+    vps_pre = p.get("acc_vps_pre") or 0
+    vps_est = p.get("acc_vps_est") or 0
+    red_b = p.get("acc_reducao_b") or 0
+    if vps_pre > 0 and vps_est > 0:
+        razao = round(vps_est / vps_pre, 2)
+        r_txt = f"{razao:g}".replace(".", ",")
+        det = (f"razão de {r_txt} entre a VPS no ponto de estenose, de {vps_est:g} cm/s, "
+               f"e a VPS pré-estenótica, de {vps_pre:g} cm/s").replace(".", ",")
+        if red_b:
+            det += f", com redução luminal estimada de {red_b:g}% ao modo B/Doppler colorido"
+        if razao > 2.0:
+            return "Estenose ≥ 50%", f", determinando estenose superior a 50% ({det}; critério da Recomendação DIC/CBR/SBACV 2023)."
+        return "Estenose < 50%", f", determinando estenose inferior a 50% ({det}; critério da Recomendação DIC/CBR/SBACV 2023)."
+    if red_b:
+        st_ = "Estenose ≥ 50%" if red_b >= 50 else "Estenose < 50%"
+        cmp_ = "superior" if red_b >= 50 else "inferior"
+        return st_, (f", determinando redução luminal estimada de {red_b:g}% ao modo B/Doppler colorido "
+                     f"(estenose {cmp_} a 50%).")
+    return None, None
+
+
+def _hemo_placa_acc(p):
+    _, frase = classificar_estenose_acc(p)
+    return frase or ", sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+
+
+def texto_ostial_acc(sinais, lado_txt):
+    """Frase para suspeita de lesão ostial/proximal da ACC por sinais indiretos (origem não insonável)."""
+    mapa = {
+        "Onda amortecida (tardus-parvus)": "onda de padrão amortecido, do tipo tardus-parvus",
+        "Velocidades reduzidas em relação ao lado contralateral": "velocidades reduzidas em relação ao lado contralateral",
+        "Turbulência no segmento cervical proximal": "turbulência no segmento cervical proximal",
+    }
+    itens = [mapa[x] for x in sinais if x in mapa]
+    if not itens:
+        return ""
+    lista = itens[0] if len(itens) == 1 else ", ".join(itens[:-1]) + " e " + itens[-1]
+    return (f" Observam-se sinais indiretos de possível lesão estenótica ostial/proximal da artéria carótida comum "
+            f"{lado_txt} ({lista}), em segmento não acessível à insonação direta. Sugere-se complementação "
+            f"com angiotomografia ou angiorressonância.")
+
+
+# --- CLASSIFICADORES HEMODINÂMICOS (Recomendação DIC/CBR/SBACV 2023 e SRU 2003) ---
+# Regra comum: o VPS da ACI é o critério primário e define a faixa de estenose.
+# VDF da ACI e relação VPS ACI/ACC são critérios de apoio: refinam a faixa
+# (50-59 vs 60-69; 70-79 vs 80-89), mas não mudam o grau sozinhos.
+# Discordâncias entre critérios geram alerta para o examinador (alertas_hemo).
+CRITERIO_DIC = "Recomendação DIC/CBR/SBACV 2023"
+CRITERIO_SRU = "Consenso SRU 2003"
+
+
+def _rel_aci_acc(vps_aci, vcc):
+    """Relação VPS ACI/ACC; None se a VPS da ACC não foi informada (evita divisão por ~zero)."""
+    if not vcc or vcc <= 0:
+        return None
+    return round(vps_aci / vcc, 2)
+
+
+def _fmt_num(v):
+    return f"{v:g}".replace(".", ",")
+
+
+def obter_texto_hemo_continuo(estado, vps_aci, vcc, tem_placa=False, diretriz=CRITERIO_DIC,
+                              incluir_vel=True, vdf_aci=0.0):
     if estado == "Oclusão":
         return "Oclusão", "determinando oclusão completa do vaso, caracterizada por ausência total de fluxo ao estudo Doppler pulsado e mapeamento a cores."
     elif estado == "Suboclusão":
         return "Suboclusão", "determinando suboclusão do vaso, caracterizada por estreitamento luminal severo com padrão de fluxo filiforme ('trickle flow') ao estudo Doppler."
 
-    relacao = round(vps_aci / max(vcc, 1), 2)
-    vel_aci  = f" de {vps_aci} cm/s" if incluir_vel else ""
-    vel_rel  = f" e relação artéria carótida interna / artéria carótida comum de {relacao}" if incluir_vel else ""
-    vel_rel2 = f" e relação ACI/ACC de {relacao}" if incluir_vel else ""
+    relacao = _rel_aci_acc(vps_aci, vcc)
+    tem_vdf = bool(vdf_aci and vdf_aci > 0)
 
-    if diretriz == "Diretriz SBC 2023":
+    partes = []
+    if incluir_vel:
+        partes.append(f"VPS na artéria carótida interna de {_fmt_num(vps_aci)} cm/s")
+        if tem_vdf:
+            partes.append(f"VDF de {_fmt_num(vdf_aci)} cm/s")
+        if relacao is not None:
+            partes.append(f"relação artéria carótida interna / artéria carótida comum de {_fmt_num(relacao)}")
+    det = (", caracterizada por " + (", ".join(partes[:-1]) + " e " + partes[-1] if len(partes) > 1 else partes[0])) if partes else ""
+
+    if diretriz == CRITERIO_DIC:
+        fonte = "pelos critérios da Recomendação DIC/CBR/SBACV 2023"
         if vps_aci < 140:
             if tem_placa:
-                det = f", caracterizada por velocidade de pico sistólico na artéria carótida interna{vel_aci}" if incluir_vel else ""
-                return "Estenose < 50%", f"determinando estenose leve (<50% pelos critérios da Diretriz SBC 2023){det}."
-            else:
-                return "Normal", "com fluxo bifásico anterógrado de baixa resistência, caracterizado por diástole sustentada e velocidades dentro da normalidade, compatível com irrigação de leito encefálico de baixa impedância. Não há sinais de estenose hemodinamicamente significativa."
+                return "Estenose < 50%", f"determinando estenose leve (<50% {fonte}){det}."
+            return "Normal", "com fluxo bifásico anterógrado de baixa resistência, caracterizado por diástole sustentada e velocidades dentro da normalidade, compatível com irrigação de leito encefálico de baixa impedância. Não há sinais de estenose hemodinamicamente significativa."
+        if vps_aci > 400:
+            return "Estenose > 90%", f"determinando estenose acentuada (>90% {fonte}){det}."
+        if vps_aci > 230:
+            if tem_vdf and vdf_aci > 140:
+                return "Estenose de 80-89%", f"determinando estenose acentuada (80-89% {fonte}){det}."
+            if tem_vdf:
+                return "Estenose de 70-79%", f"determinando estenose hemodinamicamente significativa (70-79% {fonte}){det}."
+            return "Estenose de 70-89%", f"determinando estenose hemodinamicamente significativa (70-89% {fonte}){det}."
+        # VPS 140-230: faixa 50-69%; VDF 70-100 ou relação 3,2-4,0 indicam 60-69%
+        apoio_60 = (tem_vdf and vdf_aci >= 70) or (relacao is not None and relacao >= 3.2)
+        if apoio_60:
+            return "Estenose de 60-69%", f"determinando estenose moderada (60-69% {fonte}){det}."
+        return "Estenose de 50-59%", f"determinando estenose moderada (50-59% {fonte}){det}."
 
-        if vps_aci > 400 or relacao > 5.0:
-            det = f", caracterizada por acentuada elevação das velocidades de fluxo com VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose > 90%", f"determinando estenose acentuada (>90% pelos critérios da Diretriz SBC 2023){det}."
-        elif 230 < vps_aci <= 400 or relacao > 4.0:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose de 70-89%", f"determinando estenose hemodinamicamente significativa (70-89% pelos critérios da Diretriz SBC 2023){det}."
-        elif 3.2 <= relacao <= 4.0:
-            det = f", caracterizada por relação artéria carótida interna / artéria carótida comum de {relacao}{' e VPS na artéria carótida interna' + vel_aci if incluir_vel else ''}" if incluir_vel else ""
-            return "Estenose de 60-69%", f"determinando estenose moderada (60-69% pelos critérios da Diretriz SBC 2023){det}."
-        else:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel}" if incluir_vel else ""
-            return "Estenose de 50-59%", f"determinando estenose moderada (50-59% pelos critérios da Diretriz SBC 2023){det}."
+    # Consenso SRU 2003 (Grant et al., Radiology 2003) — graduação pelo método NASCET
+    fonte = "pelos critérios do Consenso SRU 2003"
+    if vps_aci < 125:
+        if tem_placa:
+            return "Estenose < 50%", f"determinando estenose leve (<50% {fonte}){det}."
+        return "Normal", "apresentando padrão de velocidades normais ao estudo Doppler, sem critérios para estenose hemodinamicamente significativa."
+    if vps_aci > 230:
+        return "Estenose ≥ 70%", f"determinando estenose severa (≥70% {fonte}){det}."
+    return "Estenose de 50-69%", f"determinando estenose moderada (50-69% {fonte}){det}."
 
-    else:  # Critérios Clássicos do NASCET
-        if vps_aci < 125:
-            if tem_placa:
-                det = f", com VPS na artéria carótida interna{vel_aci}" if incluir_vel else ""
-                return "Estenose < 50%", f"determinando estenose leve (<50% pelos critérios do Consenso NASCET){det}."
-            else:
-                return "Normal", "apresentando padrão de velocidades normais ao estudo Doppler, sem critérios para estenose hemodinâmica pelo Consenso NASCET."
 
-        if vps_aci >= 230 or relacao >= 4.0:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel2}" if incluir_vel else ""
-            return "Estenose ≥ 70%", f"determinando estenose severa (≥70% pelos critérios do Consenso NASCET){det}."
-        else:
-            det = f", caracterizada por VPS na artéria carótida interna{vel_aci}{vel_rel2}" if incluir_vel else ""
-            return "Estenose de 50-69%", f"determinando estenose moderada (50-69% pelos critérios do Consenso NASCET){det}."
+def alertas_hemo(lado, estado, vps_aci, vcc, vdf_aci, diretriz=CRITERIO_DIC):
+    """Alertas de consistência para o examinador (não entram no laudo)."""
+    if estado != "Pérvia (Calcular por Velocidade)" or not vps_aci:
+        return []
+    al = []
+    limiar_50 = 140 if diretriz == CRITERIO_DIC else 125
+    relacao = _rel_aci_acc(vps_aci, vcc)
+    if relacao is None and vps_aci >= limiar_50:
+        al.append(f"{lado}: VPS da ACC não informada — relação ACI/ACC não calculada.")
+    if vps_aci <= 230:
+        if relacao is not None and relacao > 4.0:
+            al.append(f"{lado}: relação ACI/ACC de {_fmt_num(relacao)} (>4,0) com VPS ≤230 cm/s — critérios discordantes; "
+                      "o grau foi definido pelo VPS. Considere VPS baixa na ACC (débito, lesão proximal).")
+        if vdf_aci and vdf_aci > 100:
+            al.append(f"{lado}: VDF de {_fmt_num(vdf_aci)} cm/s (>100) com VPS ≤230 cm/s — critérios discordantes; "
+                      "o grau foi definido pelo VPS.")
+    if vps_aci < limiar_50 and ((relacao is not None and relacao >= 2.0) or (vdf_aci and vdf_aci >= 40)):
+        al.append(f"{lado}: VPS <{limiar_50} cm/s com relação ou VDF elevadas — critérios discordantes; "
+                  "o grau foi definido pelo VPS.")
+    if 230 < vps_aci <= 400 and relacao is not None and relacao > 5.0:
+        al.append(f"{lado}: relação ACI/ACC >5,0 sugere estenose >90%, mas VPS ≤400 cm/s — o grau foi definido pelo VPS.")
+    return al
 
 def texto_tortuosidade_report(na):
     seg = na['segmento']
@@ -146,7 +247,11 @@ with st.sidebar:
     
     # 1. Parâmetros Científicos / Diretrizes
     st.markdown("### 📚 Critérios Científicos")
-    diretriz_selecionada = "Diretriz SBC 2023"
+    diretriz_selecionada = st.selectbox(
+        "Critério de graduação da estenose da ACI:", [CRITERIO_DIC, CRITERIO_SRU], index=0,
+        help="DIC/CBR/SBACV 2023: faixas de 10% (50-59, 60-69, 70-79, 80-89, >90%). "
+             "SRU 2003: <50%, 50-69%, ≥70%. Em ambos, o VPS da ACI define o grau; VDF e relação ACI/ACC são critérios de apoio."
+    )
     st.markdown(
         "**Diretrizes de referência:**<br>"
         "📄 <a href='https://abccardiol.org/article/atualizacao-da-recomendacao-para-avaliacao-da-doenca-das-arterias-carotidas-e-vertebrais-pela-ultrassonografia-vascular-dic-cbr-sbacv-2023/' target='_blank'>"
@@ -205,16 +310,20 @@ with st.sidebar:
         st.session_state.w_estado_aci_dir = "Pérvia (Calcular por Velocidade)"
         st.session_state.w_vps_aci_dir = 0.0
         st.session_state.w_vcc_dir = 0.0
+        st.session_state.w_vdf_aci_dir = 0.0
         st.session_state.w_ace_dir = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_dir = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_dir = 0.0
+        st.session_state.w_ostial_acc_dir = []
         st.session_state.w_cmi_esq = 0.4
         st.session_state.w_estado_aci_esq = "Pérvia (Calcular por Velocidade)"
         st.session_state.w_vps_aci_esq = 0.0
         st.session_state.w_vcc_esq = 0.0
+        st.session_state.w_vdf_aci_esq = 0.0
         st.session_state.w_ace_esq = "Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos."
         st.session_state.w_espectro_vert_esq = "Normal (Fluxo Anterógrado)"
         st.session_state.w_vps_vert_esq = 0.0
+        st.session_state.w_ostial_acc_esq = []
         st.toast("🔄 Todos os dados clínicos foram limpos!")
         st.rerun()
 
@@ -263,20 +372,38 @@ with col_hemo_dir:
     cmi_dir = st.number_input("CMI Artéria Carótida Comum Direita (mm)", min_value=0.0, max_value=5.0, value=0.4, step=0.1, key="w_cmi_dir")
     estado_aci_dir = st.selectbox("Estado da Artéria Carótida Interna Direita", ["Pérvia (Calcular por Velocidade)", "Suboclusão", "Oclusão"], key="w_estado_aci_dir")
     vps_aci_dir = st.number_input("VPS Artéria Carótida Interna Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_aci_dir")
-    vcc_dir = st.number_input("VPS Artéria Carótida Comum Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_dir")
+    vdf_aci_dir = st.number_input("VDF Artéria Carótida Interna Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vdf_aci_dir",
+                                  help="Critério de apoio. Opcional; necessário para distinguir 70-79% de 80-89%.")
+    vcc_dir = st.number_input("VPS Artéria Carótida Comum Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_dir",
+                                 help="Necessária para a relação ACI/ACC. Medir na ACC distal, 2–3 cm abaixo da bifurcação.")
     ace_dir = st.selectbox("Artéria Carótida Externa Direita", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_dir")
     espectro_vert_dir = st.selectbox("Espectro Artéria Vertebral Direita", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_dir")
     vps_vert_dir = st.number_input("VPS Artéria Vertebral Direita (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_dir")
+    ostial_acc_dir = st.multiselect(
+        "Sinais indiretos de lesão ostial/proximal da ACC direita (origem não insonável):",
+        ["Onda amortecida (tardus-parvus)", "Velocidades reduzidas em relação ao lado contralateral", "Turbulência no segmento cervical proximal"], key="w_ostial_acc_dir",
+        help="A origem da ACC (sobretudo a esquerda, que nasce do arco aórtico) costuma não ser acessível ao ultrassom. "
+             "Marque os sinais observados no segmento cervical; o laudo sugere angiotomografia ou angiorressonância."
+    )
 
 with col_hemo_esq:
     st.header("LADO ESQUERDO")
     cmi_esq = st.number_input("CMI Artéria Carótida Comum Esquerda (mm)", min_value=0.0, max_value=5.0, value=0.4, step=0.1, key="w_cmi_esq")
     estado_aci_esq = st.selectbox("Estado da Artéria Carótida Interna Esquerda", ["Pérvia (Calcular por Velocidade)", "Suboclusão", "Oclusão"], key="w_estado_aci_esq")
     vps_aci_esq = st.number_input("VPS Artéria Carótida Interna Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_aci_esq")
-    vcc_esq = st.number_input("VPS Artéria Carótida Comum Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_esq")
+    vdf_aci_esq = st.number_input("VDF Artéria Carótida Interna Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vdf_aci_esq",
+                                  help="Critério de apoio. Opcional; necessário para distinguir 70-79% de 80-89%.")
+    vcc_esq = st.number_input("VPS Artéria Carótida Comum Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vcc_esq",
+                                 help="Necessária para a relação ACI/ACC. Medir na ACC distal, 2–3 cm abaixo da bifurcação.")
     ace_esq = st.selectbox("Artéria Carótida Externa Esquerda", ["Com padrão espectral de alta resistência, compatível com perfusão de leitos musculares extracranianos.", "Alterada / Estenose hemodinâmica"], key="w_ace_esq")
     espectro_vert_esq = st.selectbox("Espectro Artéria Vertebral Esquerda", ["Normal (Fluxo Anterógrado)", "Hipoplasia", "Roubo Latente", "Roubo Parcial (Fluxo Alternante)", "Roubo Total (Fluxo Retrógrado)"], key="w_espectro_vert_esq")
     vps_vert_esq = st.number_input("VPS Artéria Vertebral Esquerda (cm/s)", min_value=0.0, value=0.0, step=5.0, key="w_vps_vert_esq")
+    ostial_acc_esq = st.multiselect(
+        "Sinais indiretos de lesão ostial/proximal da ACC esquerda (origem não insonável):",
+        ["Onda amortecida (tardus-parvus)", "Velocidades reduzidas em relação ao lado contralateral", "Turbulência no segmento cervical proximal"], key="w_ostial_acc_esq",
+        help="A origem da ACC (sobretudo a esquerda, que nasce do arco aórtico) costuma não ser acessível ao ultrassom. "
+             "Marque os sinais observados no segmento cervical; o laudo sugere angiotomografia ou angiorressonância."
+    )
 
 st.markdown("---")
 
@@ -377,7 +504,7 @@ with st.expander("3. Lesões Estruturais Incipientes (Alterações Precoces ≤ 
 
 st.markdown("---")
 
-with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.0 mm)"):
+with st.expander("4. Mapeamento de Placas Ateroscleróticas (Focais ou Difusas ≥ 1.5 mm)"):
     c_vaso, c_loc = st.columns(2)
     with c_vaso:
         vaso_selecionado = st.selectbox("Selecione a Artéria:", [
@@ -389,9 +516,37 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
 
     culpada_hemo = st.toggle("Esta lesão determina estenose significativa?", value=False, key="culpada_placa")
 
+    acc_vps_pre, acc_vps_est, acc_reducao_b = 0.0, 0.0, 0.0
+    if "carótida comum" in vaso_selecionado.lower():
+        st.caption("Estenose da carótida comum (DIC/CBR/SBACV 2023): os critérios de velocidade da ACI não se aplicam. "
+                   "Estenose > 50% quando a VPS no ponto de estenose for mais que o dobro da VPS pré-estenótica. "
+                   "Deixe em branco se a placa não reduz a luz.")
+        c_acc1, c_acc2, c_acc3 = st.columns(3)
+        with c_acc1:
+            acc_vps_pre = st.number_input("VPS pré-estenótica (cm/s):", min_value=0.0, value=0.0, step=5.0, key="acc_vps_pre")
+        with c_acc2:
+            acc_vps_est = st.number_input("VPS no ponto de estenose (cm/s):", min_value=0.0, value=0.0, step=5.0, key="acc_vps_est")
+        with c_acc3:
+            acc_reducao_b = st.number_input("Redução luminal modo B/cor (%) — opcional:", min_value=0.0, max_value=99.0,
+                                            value=0.0, step=5.0, key="acc_red_b")
+
+    c_morf1, c_morf2, c_morf3 = st.columns(3)
+    with c_morf1:
+        morfologia = st.radio(
+            "Morfologia da placa:", ["Focal", "Difusa"], horizontal=True, key="morf_placa",
+            help="ASE 2020: focal (protrusa) = espessamento focal aterosclerótico que protrui para a luz; "
+                 "difusa = espessamento parietal aterosclerótico difuso com espessura ≥ 1,5 mm em qualquer segmento."
+        )
+    distribuicao, extensao_mm = None, ""
+    if morfologia == "Difusa":
+        with c_morf2:
+            distribuicao = st.radio("Distribuição:", ["Excêntrica", "Concêntrica"], horizontal=True, key="distr_placa")
+        with c_morf3:
+            extensao_mm = st.text_input("Extensão longitudinal (mm) — opcional:", "", key="ext_placa")
+
     c1, c2, c3 = st.columns(3)
     with c1:
-        composicao = st.selectbox("Composição / Tipo da Placa (Plaque-RADS):", [
+        composicao = st.selectbox("Composição / Tipo da Placa (ecogenicidade):", [
             "1. Placa calcificada",
             "2. Placa uniformemente ecogênica (fibrosa estável)",
             "3. Placa predominantemente ecogênica (fibrosa)",
@@ -399,8 +554,11 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
             "5. Placa predominantemente anecogênica",
             "6. Placa uniformemente anecogênica sem cápsula fibrosa definida"
         ])
-        usar_plaque_rads = st.toggle("Deseja estimar e incluir a classificação Plaque-RADS?", value=False)
-        espessura = st.number_input("Espessura Máxima (mm):", min_value=2.0, max_value=20.0, value=2.5, step=0.1)
+        usar_plaque_rads = st.toggle("Deseja estimar e incluir a classificação Plaque-RADS?", value=False,
+                                     help="Calculada pela espessura (< 3 mm = 2; ≥ 3 mm = 3) e por achados complicados "
+                                          "(superfície ulcerada ou trombo adjacente = 4).")
+        espessura = st.number_input("Espessura Máxima (mm):", min_value=1.5, max_value=20.0, value=2.5, step=0.1,
+                                    help="Placa difusa: espessamento parietal ≥ 1,5 mm (ASE 2020). Espessamentos menores vão em Lesões Estruturais Incipientes.")
     with c2:
         superficie = st.selectbox("Superfície:", ["Regular", "Irregular", "Ulcerada"])
         profundidade_ulcura = st.text_input("Nicho Ulceroso:", placeholder="Ex: medindo 1.2 mm") if superficie == "Ulcerada" else ""
@@ -415,12 +573,14 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
         if tem_trombo: achados_texto_lista.append("trombo adjacente")
         if tem_fluxo: achados_texto_lista.append("fluxo intraplaca")
         if tem_calc_intra: achados_texto_lista.append("calcificação intraplaca")
-        pr_estimado = estimar_plaque_rads(composicao) if usar_plaque_rads else None
+        pr_estimado = estimar_plaque_rads(espessura, superficie, tem_trombo) if usar_plaque_rads else None
         composicao_limpa = retirar_prefixo_numerico(composicao)
         nova_placa = {
             "vaso": vaso_selecionado, "localizacao": localizacao_selecionada, "culpada_hemo": culpada_hemo,
             "composicao_texto": composicao_limpa, "superficie_texto": superficie, "profundidade_ulcura": profundidade_ulcura,
             "espessura": espessura, "achados_adicionais": achados_texto_lista,
+            "morfologia": morfologia, "distribuicao": distribuicao, "extensao_mm": extensao_mm.strip(),
+            "acc_vps_pre": acc_vps_pre, "acc_vps_est": acc_vps_est, "acc_reducao_b": acc_reducao_b,
             "plaque_rads": pr_estimado
         }
         if nova_placa not in st.session_state.lista_placas:
@@ -430,7 +590,7 @@ with st.expander("4. Mapeamento de Placas Ateroscleróticas (Consolidadas ≥ 2.
     if st.session_state.lista_placas:
         for idx, p in enumerate(st.session_state.lista_placas):
             pr_tag = f" | {p['plaque_rads']}" if p['plaque_rads'] else ""
-            st.write(f"`Item {idx+1:02d}` **{p['vaso']}** ({p['localizacao']}) — {p['composicao_texto']} | {p['espessura']} mm ({p['superficie_texto'].lower()}){pr_tag}.")
+            st.write(f"`Item {idx+1:02d}` **{p['vaso']}** ({p['localizacao']}) — {p.get('morfologia', 'Focal')} | {p['composicao_texto']} | {p['espessura']} mm ({p['superficie_texto'].lower()}){pr_tag}.")
         if st.button("❌ Limpar Lista de Placas"):
             st.session_state.lista_placas = []
             st.rerun()
@@ -483,12 +643,17 @@ st.markdown("---")
 gerar_laudo = st.button("🚀 Gerar Laudo Clínico Completo", use_container_width=True)
 
 # --- MOTOR DE GERAÇÃO TEXTUAL ADAPTATIVO & FORMATADOR ---
+_alertas_hemo = (alertas_hemo("ACI direita", estado_aci_dir, vps_aci_dir, vcc_dir, vdf_aci_dir, diretriz_selecionada)
+                 + alertas_hemo("ACI esquerda", estado_aci_esq, vps_aci_esq, vcc_esq, vdf_aci_esq, diretriz_selecionada))
+if _alertas_hemo:
+    st.warning("⚠️ **Conferir critérios hemodinâmicos:**\n\n" + "\n\n".join(f"• {a}" for a in _alertas_hemo))
+
 if gerar_laudo:
     tem_placa_aci_dir = any("interna direita" in p['vaso'].lower() for p in st.session_state.lista_placas)
     tem_placa_aci_esq = any("interna esquerda" in p['vaso'].lower() for p in st.session_state.lista_placas)
 
-    status_aci_dir_limpo, sufixo_hemo_aci_dir = obter_texto_hemo_continuo(estado_aci_dir, vps_aci_dir, vcc_dir, tem_placa_aci_dir, diretriz_selecionada, incluir_velocidades)
-    status_aci_esq_limpo, sufixo_hemo_aci_esq = obter_texto_hemo_continuo(estado_aci_esq, vps_aci_esq, vcc_esq, tem_placa_aci_esq, diretriz_selecionada, incluir_velocidades)
+    status_aci_dir_limpo, sufixo_hemo_aci_dir = obter_texto_hemo_continuo(estado_aci_dir, vps_aci_dir, vcc_dir, tem_placa_aci_dir, diretriz_selecionada, incluir_velocidades, vdf_aci_dir)
+    status_aci_esq_limpo, sufixo_hemo_aci_esq = obter_texto_hemo_continuo(estado_aci_esq, vps_aci_esq, vcc_esq, tem_placa_aci_esq, diretriz_selecionada, incluir_velocidades, vdf_aci_esq)
 
     # Override hemodinâmico quando tortuosidade é a causa da aceleração focal
     tort_hemo_aci_dir = next((na for na in st.session_state.lesoes_nao_ateromatosas
@@ -509,6 +674,37 @@ if gerar_laudo:
         status_aci_esq_limpo = "Tortuosidade com Repercussão Hemodinâmica"
     elif vps_aci_esq == 0.0 and estado_aci_esq == "Pérvia (Calcular por Velocidade)":
         status_aci_esq_limpo = "Velocidade Não Informada"
+
+    # --- Placa responsável pela estenose da origem da ACI (bulbo/bifurcação/ACI) ---
+    # O bulbo (seio carotídeo) corresponde, na maioria dos casos, à origem da ACI; a estenose
+    # bulbar é graduada pelos critérios de velocidade da ACI (NASCET/DIC 2023/SRU).
+    _SEM_ESTENOSE = {"Normal", "Estenose < 50%", "Velocidade Não Informada", "Tortuosidade com Repercussão Hemodinâmica"}
+
+    def _placas_origem_aci(lado):  # lado: "direit" / "esquerd"
+        alvos = (f"bulbo carotídeo {lado}", f"bifurcação carotídea {lado}", f"carótida interna {lado}")
+        return [p for p in st.session_state.lista_placas if any(a in p['vaso'].lower() for a in alvos)]
+
+    def _culpada_origem(lado, status):
+        if status in _SEM_ESTENOSE:
+            return None
+        cands = _placas_origem_aci(lado)
+        if not cands:
+            return None
+        for p in cands:
+            if p.get('culpada_hemo'):
+                return p
+        for p in cands:
+            if "carótida interna" in p['vaso'].lower():
+                return p
+        return cands[0]
+
+    culpada_origem_dir = _culpada_origem("direit", status_aci_dir_limpo)
+    culpada_origem_esq = _culpada_origem("esquerd", status_aci_esq_limpo)
+
+    def _hemo_placa_origem(p, culpada, sufixo, lado_txt):
+        if culpada is not None and p is culpada:
+            return f", acometendo a origem da artéria carótida interna {lado_txt} e {sufixo}"
+        return ", sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
 
     # Texto de fluxo normal para usar quando há placa mas sem velocidade informada
     _, _txt_fluxo_normal = obter_texto_hemo_continuo("Pérvia (Calcular por Velocidade)", 0, 0, False, diretriz_selecionada, incluir_velocidades)
@@ -575,7 +771,9 @@ if gerar_laudo:
 
     # --- CONSTRUÇÃO DOS PARÁGRAFOS DO RELATÓRIO ---
 
-    txt_comum_dir = f"Artéria carótida comum direita pérvia, com diâmetro e trajeto conservados, apresentando fluxo bifásico anterógrado de baixa resistência. Espessura do complexo médio-intimal: {cmi_dir} mm."
+    _fluxo_acc_dir = "apresentando fluxo anterógrado" if ostial_acc_dir else "apresentando fluxo bifásico anterógrado de baixa resistência"
+    txt_comum_dir = f"Artéria carótida comum direita pérvia, com diâmetro e trajeto conservados, {_fluxo_acc_dir}. Espessura do complexo médio-intimal: {cmi_dir} mm."
+    txt_comum_dir += texto_ostial_acc(ostial_acc_dir, "direita")
     for na in [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Direito" and "comum" in x['vaso'].lower()]:
         if na.get('categoria') == 'tortuosidade':
             txt_comum_dir += " " + texto_tortuosidade_report(na)
@@ -587,7 +785,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_dir = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_dir += f" Identifica-se placa de ateroma {comp_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_dir += f" Identifica-se {desc_placa(p, comp_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_acc(p)}"
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "comum" in c['topografia']:
             txt_comum_dir += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -607,12 +805,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo direito" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Apresenta placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_dir, sufixo_hemo_aci_dir, 'direita')}"
         tem_achado_bulbo_dir = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea direita" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_dir += f" Na bifurcação carotídea direita: placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_dir += f" Na bifurcação carotídea direita: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_dir, sufixo_hemo_aci_dir, 'direita')}"
         tem_achado_bulbo_dir = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Direito" and "bulbo" in c['topografia']:
@@ -626,6 +824,10 @@ if gerar_laudo:
         txt_bulbo_dir += " Sem evidências de placas ou alterações estruturais."
 
     placas_aci_dir = [p for p in st.session_state.lista_placas if "interna direita" in p['vaso'].lower()]
+    if (culpada_origem_dir is not None and "carótida interna" not in culpada_origem_dir['vaso'].lower()
+            and estado_aci_dir == "Pérvia (Calcular por Velocidade)"):
+        _loc = "do bulbo carotídeo" if "bulbo" in culpada_origem_dir['vaso'].lower() else "da bifurcação carotídea"
+        sufixo_hemo_aci_dir = f"com aceleração de fluxo em sua origem atribuída à placa {_loc} descrita acima."
     nas_aci_dir = [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Direito" and "interna" in x['vaso'].lower()]
     calcs_aci_dir = [c for c in st.session_state.calcificacoes_isoladas if c['lado'] == "Direito" and "interna" in c['topografia']]
     incs_aci_dir = [x for x in st.session_state.lesoes_incipientes if "interna direita" in x['vaso'].lower()]
@@ -635,7 +837,7 @@ if gerar_laudo:
             p = placas_aci_dir[0]
             suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
             comp_aci_dir = p['composicao_texto'].lower().removeprefix("placa ")
-            txt_aci_dir = f"Artéria carótida interna direita apresentando placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
+            txt_aci_dir = f"Artéria carótida interna direita apresentando {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
         else:
             txt_aci_dir = f"Artéria carótida interna direita {sufixo_hemo_aci_dir}"
     elif placas_aci_dir:
@@ -643,9 +845,9 @@ if gerar_laudo:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_aci_dir = p['composicao_texto'].lower().removeprefix("placa ")
         if vps_aci_dir == 0.0 and not tort_hemo_aci_dir:
-            txt_aci_dir = f"Artéria carótida interna direita pérvia. Apresenta placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
+            txt_aci_dir = f"Artéria carótida interna direita pérvia. Apresenta {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
         else:
-            txt_aci_dir = f"Artéria carótida interna direita pérvia, apresentando placa de ateroma {comp_aci_dir} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
+            txt_aci_dir = f"Artéria carótida interna direita pérvia, apresentando {desc_placa(p, comp_aci_dir)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_dir}"
     else:
         txt_aci_dir = f"Artéria carótida interna direita pérvia, {sufixo_hemo_aci_dir}"
     for inc in incs_aci_dir:
@@ -661,7 +863,9 @@ if gerar_laudo:
 
     # --- LADO ESQUERDO ---
     
-    txt_comum_esq = f"Artéria carótida comum esquerda pérvia, com diâmetro e trajeto conservados, apresentando fluxo bifásico anterógrado de baixa resistência. Espessura do complexo médio-intimal: {cmi_esq} mm."
+    _fluxo_acc_esq = "apresentando fluxo anterógrado" if ostial_acc_esq else "apresentando fluxo bifásico anterógrado de baixa resistência"
+    txt_comum_esq = f"Artéria carótida comum esquerda pérvia, com diâmetro e trajeto conservados, {_fluxo_acc_esq}. Espessura do complexo médio-intimal: {cmi_esq} mm."
+    txt_comum_esq += texto_ostial_acc(ostial_acc_esq, "esquerda")
     for na in [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Esquerdo" and "comum" in x['vaso'].lower()]:
         if na.get('categoria') == 'tortuosidade':
             txt_comum_esq += " " + texto_tortuosidade_report(na)
@@ -673,7 +877,7 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "carótida comum esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_comum_esq += f" Identifica-se placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_comum_esq += f" Identifica-se {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_acc(p)}"
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "comum" in c['topografia']:
             txt_comum_esq += " Identificam-se calcificações parietais isoladas sem repercussão hemodinâmica."
@@ -693,12 +897,12 @@ if gerar_laudo:
     for p in [x for x in st.session_state.lista_placas if "bulbo carotídeo esquerdo" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Apresenta placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Apresenta {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_esq, sufixo_hemo_aci_esq, 'esquerda')}"
         tem_achado_bulbo_esq = True
     for p in [x for x in st.session_state.lista_placas if "bifurcação carotídea esquerda" in x['vaso'].lower()]:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp = p['composicao_texto'].lower().removeprefix("placa ")
-        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: placa de ateroma {comp} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%."
+        txt_bulbo_esq += f" Na bifurcação carotídea esquerda: {desc_placa(p, comp)} com superfície {p['superficie_texto'].lower()}{suffix_pr}{_hemo_placa_origem(p, culpada_origem_esq, sufixo_hemo_aci_esq, 'esquerda')}"
         tem_achado_bulbo_esq = True
     for c in st.session_state.calcificacoes_isoladas:
         if c['lado'] == "Esquerdo" and "bulbo" in c['topografia']:
@@ -712,6 +916,10 @@ if gerar_laudo:
         txt_bulbo_esq += " Sem evidências de placas ou alterações estruturais."
 
     placas_aci_esq = [p for p in st.session_state.lista_placas if "interna esquerda" in p['vaso'].lower()]
+    if (culpada_origem_esq is not None and "carótida interna" not in culpada_origem_esq['vaso'].lower()
+            and estado_aci_esq == "Pérvia (Calcular por Velocidade)"):
+        _loc = "do bulbo carotídeo" if "bulbo" in culpada_origem_esq['vaso'].lower() else "da bifurcação carotídea"
+        sufixo_hemo_aci_esq = f"com aceleração de fluxo em sua origem atribuída à placa {_loc} descrita acima."
     nas_aci_esq = [x for x in st.session_state.lesoes_nao_ateromatosas if x['lado'] == "Esquerdo" and "interna" in x['vaso'].lower()]
     calcs_aci_esq = [c for c in st.session_state.calcificacoes_isoladas if c['lado'] == "Esquerdo" and "interna" in c['topografia']]
     incs_aci_esq = [x for x in st.session_state.lesoes_incipientes if "interna esquerda" in x['vaso'].lower()]
@@ -721,7 +929,7 @@ if gerar_laudo:
             p = placas_aci_esq[0]
             suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
             comp_aci_esq = p['composicao_texto'].lower().removeprefix("placa ")
-            txt_aci_esq = f"Artéria carótida interna esquerda apresentando placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
+            txt_aci_esq = f"Artéria carótida interna esquerda apresentando {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
         else:
             txt_aci_esq = f"Artéria carótida interna esquerda {sufixo_hemo_aci_esq}"
     elif placas_aci_esq:
@@ -729,9 +937,9 @@ if gerar_laudo:
         suffix_pr = f" ({p['plaque_rads']})" if p['plaque_rads'] else ""
         comp_aci_esq = p['composicao_texto'].lower().removeprefix("placa ")
         if vps_aci_esq == 0.0 and not tort_hemo_aci_esq:
-            txt_aci_esq = f"Artéria carótida interna esquerda pérvia. Apresenta placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
+            txt_aci_esq = f"Artéria carótida interna esquerda pérvia. Apresenta {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, sem repercussão hemodinâmica, denotando redução luminal inferior a 50%. Mantém {txt_fluxo_normal_aci}"
         else:
-            txt_aci_esq = f"Artéria carótida interna esquerda pérvia, apresentando placa de ateroma {comp_aci_esq} medindo {p['espessura']} mm de espessura com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
+            txt_aci_esq = f"Artéria carótida interna esquerda pérvia, apresentando {desc_placa(p, comp_aci_esq)} com superfície {p['superficie_texto'].lower()}{suffix_pr}, {sufixo_hemo_aci_esq}"
     else:
         txt_aci_esq = f"Artéria carótida interna esquerda pérvia, {sufixo_hemo_aci_esq}"
     for inc in incs_aci_esq:
@@ -750,7 +958,6 @@ if gerar_laudo:
     tem_achado = False
     cmi_alterado = (cmi_dir > 0.9 or cmi_esq > 0.9)
     tem_placa = len(st.session_state.lista_placas) > 0
-    maior_que_plaque_rads_2 = any(p['espessura'] > 2.0 for p in st.session_state.lista_placas)
 
     if cmi_dir > 0.9 and cmi_esq > 0.9:
         impressao_linhas.append("– Espessamento do complexo médio-intimal bilateralmente.")
@@ -761,6 +968,12 @@ if gerar_laudo:
     elif cmi_esq > 0.9:
         impressao_linhas.append("– Espessamento do complexo médio-intimal à esquerda.")
         tem_achado = True
+
+    for _lado_txt, _sinais in [("direita", ostial_acc_dir), ("esquerda", ostial_acc_esq)]:
+        if _sinais:
+            impressao_linhas.append(f"– Sinais indiretos de possível lesão estenótica ostial/proximal da artéria carótida comum {_lado_txt}. "
+                                    "Sugere-se complementação com angiotomografia ou angiorressonância.")
+            tem_achado = True
 
     for na in st.session_state.lesoes_nao_ateromatosas:
         tem_achado = True
@@ -776,11 +989,31 @@ if gerar_laudo:
     for p in st.session_state.lista_placas:
         tem_achado = True
         v_nome = p['vaso'].lower()
-        if "interna" in v_nome:
-            status_hemo = status_aci_dir_limpo if "direita" in v_nome else status_aci_esq_limpo
+        _dir = "direit" in v_nome
+        _culp = culpada_origem_dir if _dir else culpada_origem_esq
+        _origem_aci = any(k in v_nome for k in ("bulbo carotídeo", "bifurcação carotídea", "carótida interna"))
+        _nota_origem = ""
+        if _origem_aci and _culp is not None:
+            # há estenose significativa na origem da ACI: só a placa responsável recebe o grau
+            if p is _culp:
+                status_hemo = status_aci_dir_limpo if _dir else status_aci_esq_limpo
+                if "carótida interna" not in v_nome:
+                    _nota_origem = f" (origem da artéria carótida interna {'direita' if _dir else 'esquerda'})"
+            else:
+                status_hemo = "Velocidade Não Informada"
+        elif "interna" in v_nome:
+            status_hemo = status_aci_dir_limpo if _dir else status_aci_esq_limpo
+        elif _origem_aci:
+            status_hemo = "Velocidade Não Informada"
+        elif "carótida comum" in v_nome:
+            _st_acc, _ = classificar_estenose_acc(p)
+            status_hemo = "Estenose > 50%" if _st_acc == "Estenose ≥ 50%" else "Velocidade Não Informada"
         else:
-            status_hemo = "Velocidade Não Informada" if not p['culpada_hemo'] else "Estenose de 50-59%"
+            status_hemo = "Velocidade Não Informada"
 
+        _masc = v_nome.startswith("bulbo")
+        _na, _da = ("no", "do") if _masc else ("na", "da")
+        _difusa = " difusa" if p.get("morfologia") == "Difusa" else ""
         pr_str = p.get('plaque_rads') or ""
         try:
             pr_num = int(pr_str.split("Plaque-RADS")[1].strip()) if "Plaque-RADS" in pr_str else 0
@@ -789,14 +1022,15 @@ if gerar_laudo:
         risk_note = f", com achados sugestivos de risco de instabilidade plaqueária ({pr_str})" if pr_num >= 4 else ""
 
         if "Oclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma determinando oclusão completa da {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando oclusão completa {_da} {v_nome}{_nota_origem}{risk_note}.")
         elif "Suboclusão" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma determinando suboclusão da {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando suboclusão {_da} {v_nome}{_nota_origem}{risk_note}.")
         elif "Normal" in status_hemo or "< 50%" in status_hemo or "Velocidade Não Informada" in status_hemo or "Tortuosidade" in status_hemo:
-            impressao_linhas.append(f"– Placa de ateroma discreta na {v_nome}{risk_note}.")
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} discreta {_na} {v_nome}{_nota_origem}{risk_note}.")
         else:
             pct = status_hemo.replace('Estenose de ', '').replace('Estenose ', '')
-            impressao_linhas.append(f"– Placa de ateroma determinando estenose de {pct} na {v_nome}{risk_note}.")
+            pct_frase = "estenose superior a 50%" if pct == "> 50%" else f"estenose de {pct}"
+            impressao_linhas.append(f"– Placa de ateroma{_difusa} determinando {pct_frase} {_na} {v_nome}{_nota_origem}{risk_note}.")
 
     has_bulbo_dir = any(c['lado'] == "Direito" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
     has_bulbo_esq = any(c['lado'] == "Esquerdo" and c['topografia'] == "bulbo carotídeo" for c in st.session_state.calcificacoes_isoladas)
@@ -815,8 +1049,8 @@ if gerar_laudo:
 
     _STATUS_HEMO_SIG = {
         "Oclusão", "Suboclusão",
-        "Estenose de 50-59%", "Estenose de 60-69%", "Estenose de 70-89%", "Estenose > 90%",
-        "Estenose ≥ 70%",
+        "Estenose de 50-59%", "Estenose de 60-69%", "Estenose de 70-79%", "Estenose de 80-89%",
+        "Estenose de 70-89%", "Estenose > 90%", "Estenose de 50-69%", "Estenose ≥ 70%",
         "Tortuosidade com Repercussão Hemodinâmica",
         "Sinal de Roubo Latente da Subclávia", "Sinal de Roubo Parcial da Subclávia",
         "Sinal de Roubo Total da Subclávia", "Estenose de Vertebral (>50%)"
@@ -828,9 +1062,11 @@ if gerar_laudo:
         status_aci_esq_limpo in _STATUS_HEMO_SIG or
         _status_vert_dir_chk in _STATUS_HEMO_SIG or
         _status_vert_esq_chk in _STATUS_HEMO_SIG or
-        any(na.get('hemo') for na in st.session_state.lesoes_nao_ateromatosas)
+        any(na.get('hemo') for na in st.session_state.lesoes_nao_ateromatosas) or
+        any(classificar_estenose_acc(p)[0] == "Estenose ≥ 50%" for p in st.session_state.lista_placas
+            if "carótida comum" in p['vaso'].lower())
     )
-    if not _tem_hemo_sig:
+    if not _tem_hemo_sig and not (ostial_acc_dir or ostial_acc_esq):
         impressao_linhas.append("– Parâmetros compatíveis com ausência de lesões hemodinamicamente significativas no território arterial carotídeo-vertebral extracraniano.")
 
 
