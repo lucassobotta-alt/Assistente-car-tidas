@@ -74,6 +74,186 @@ def _campos_face_regiao_lado(m_nome, key_prefix, face_options=None):
         lado = st.selectbox("Lado:", ["direita", "esquerda"], key=f"{key_prefix}_lado_{m_nome}")
     return face, regiao, lado
 
+
+# --- NÍVEIS ANATÔMICOS E CONTRAÇÕES ("no/na", "do/da") ---
+_NIVEIS_VSM = [
+    "terço proximal da coxa", "terço médio da coxa", "terço distal da coxa", "região do joelho",
+    "terço proximal da perna", "terço médio da perna", "terço distal da perna",
+]
+
+
+def _em(loc):
+    return ("na " if loc.startswith(("região", "fossa", "face")) else "no ") + loc
+
+
+def _de(loc):
+    return ("da " if loc.startswith(("região", "fossa", "face")) else "do ") + loc
+
+
+def _trecho(ini, fim):
+    """'no terço distal da coxa' ou 'do terço distal da coxa ao terço proximal da perna'."""
+    if not fim or ini == fim:
+        return _em(ini)
+    return f"{_de(ini)} {'à' if fim.startswith(('região', 'fossa', 'face')) else 'ao'} {fim}"
+
+
+def _fmt_s(v):
+    return str(v).strip().replace(".", ",")
+
+
+# --- VARIZES EXTRASSAFÊNICAS ESPECIAIS (refluxo não safênico) ---
+_VAREXT_CIATICA = "Veias satélites do nervo ciático"
+_VAREXT_PERSISTENTE = "Veia ciática persistente"
+_VAREXT_DODD = "Veia da fossa poplítea (Dodd)"
+_VAREXT_ACESS_VSP = "Veia acessória superficial da VSP"
+_VAREXT_GANGLIONAR = "Rede venosa ganglionar inguinal"
+_VAREXT_ESPECIAIS = [_VAREXT_CIATICA, _VAREXT_PERSISTENTE, _VAREXT_DODD, _VAREXT_ACESS_VSP, _VAREXT_GANGLIONAR]
+
+_CIATICA_CRANIAL = [
+    "Termina na coxa / prega glútea, sem refluxo cranial",
+    "Estende-se à região glútea / infrapiriforme (Valsalva positiva)",
+    "Não avaliada até a região glútea",
+]
+
+
+def _texto_varext_especial(tipo, d):
+    """Retorna (texto do relatório, conclusão) para os tipos de refluxo não safênico especiais."""
+    cal = _fmt_s(d.get("calibre_mm", ""))
+    ref = _fmt_s(d.get("refluxo_s", ""))
+    cal_txt = f", com calibre de até {cal} mm" if cal else ""
+    ref_txt = (" e" if cal else ", com") + (f" refluxo de {ref} s às manobras provocativas" if ref else " refluxo às manobras provocativas")
+    desague = d.get("desague", "").strip()
+    vsp_comp = " A veia safena parva apresenta-se competente." if d.get("vsp_competente") else ""
+
+    if tipo == _VAREXT_CIATICA:
+        txt = (f"Na face posterior da coxa, identificam-se veias satélites do nervo ciático, de trajeto tortuoso, "
+               f"dispostas em plexo ao redor do nervo{cal_txt}{ref_txt}.")
+        cran = d.get("cranial", "")
+        if cran.startswith("Estende-se"):
+            txt += (" O refluxo estende-se cranialmente até a região glútea (topografia infrapiriforme), com "
+                    "acentuação à manobra de Valsalva, sugerindo alimentação pelo território da veia glútea inferior.")
+        elif cran.startswith("Termina"):
+            txt += " Não se demonstra extensão cranial do refluxo além da prega glútea."
+        elif cran.startswith("Não avaliada"):
+            txt += " A extensão cranial do refluxo não foi avaliada até a região glútea."
+        con = d.get("conexoes", [])
+        if con:
+            txt += f" Em direção distal, comunicam-se com {', '.join(con[:-1]) + ' e ' + con[-1] if len(con) > 1 else con[0]}."
+        else:
+            txt += " Não se demonstra conexão distal com o sistema poplíteo ou com os eixos safenos."
+        if desague:
+            txt += f" Alimentam varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}."
+        txt += vsp_comp
+        concl = "Refluxo em veias satélites do nervo ciático"
+        if desague:
+            concl += f", alimentando varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}"
+        if cran.startswith("Estende-se"):
+            concl += ", com provável alimentação pélvica pelo território da veia glútea inferior"
+        return txt, concl + "."
+
+    if tipo == _VAREXT_PERSISTENTE:
+        txt = (f"Identifica-se veia ciática persistente, de trajeto axial e retilíneo acompanhando o nervo ciático na "
+               f"face posterior da coxa{cal_txt.replace('até ', '')}, em continuidade distal com a veia poplítea e "
+               f"proximal com a veia glútea inferior")
+        txt += f", apresentando refluxo de {ref} s." if ref else ", sem refluxo às manobras provocativas."
+        cal_vf = _fmt_s(d.get("vf_calibre_mm", ""))
+        if d.get("vf_hipoplasica"):
+            txt += (f" A veia femoral apresenta-se hipoplásica{f' (calibre de {cal_vf} mm)' if cal_vf else ''}, "
+                    f"cabendo à veia ciática persistente a drenagem venosa profunda principal do membro.")
+        else:
+            txt += " A veia femoral apresenta calibre e fluxo preservados."
+        concl = "Veia ciática persistente"
+        if ref:
+            concl += " com refluxo"
+        if d.get("vf_hipoplasica"):
+            concl += ", associada a hipoplasia da veia femoral"
+        concl += " (variante anatômica com implicação no planejamento terapêutico e no risco tromboembólico)."
+        return txt, concl
+
+    if tipo == _VAREXT_DODD:
+        pos = d.get("posicao", "posterolateral")
+        cm = _fmt_s(d.get("juncao_cm", ""))
+        jpos = d.get("juncao_pos", "acima")
+        if jpos == "ao nível" or not cm:
+            jtxt = "situada ao nível da prega poplítea" if jpos == "ao nível" else ""
+        else:
+            jtxt = f"situada a {cm} cm {jpos} da prega poplítea"
+        txt = (f"Identifica-se veia da fossa poplítea (veia de Dodd), de trajeto subcutâneo {pos} e paralelo à veia "
+               f"safena parva{cal_txt.replace('até ', '')}, desembocando na veia poplítea por junção própria, "
+               f"independente da junção safenopoplítea{', ' + jtxt if jtxt else ''}. Apresenta refluxo"
+               f"{f' de {ref} s' if ref else ''} às manobras provocativas")
+        txt += f", drenando para varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}." if desague else "."
+        txt += vsp_comp
+        concl = "Refluxo na veia da fossa poplítea (veia de Dodd), com junção poplítea própria"
+        if desague:
+            concl += f", alimentando varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}"
+        if d.get("vsp_competente"):
+            concl += "; veia safena parva competente"
+        return txt, concl + "."
+
+    if tipo == _VAREXT_ACESS_VSP:
+        pos = d.get("posicao", "posterolateral")
+        nivel = d.get("nivel_conexao", "terço proximal da perna")
+        txt = (f"Identifica-se veia acessória superficial da veia safena parva, de trajeto extrafascial {pos} e "
+               f"paralelo ao tronco safeno{cal_txt.replace('até ', '')}{ref_txt}, conectando-se à veia safena parva "
+               f"{_em(nivel)}")
+        txt += f" e drenando para varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}." if desague else "."
+        concl = "Refluxo em veia acessória superficial da veia safena parva"
+        if desague:
+            concl += f", alimentando varizes {_de(desague) if desague.startswith('face') else 'em ' + desague}"
+        return txt, concl + "."
+
+    if tipo == _VAREXT_GANGLIONAR:
+        dest = d.get("destino", "veia safena magna")
+        nivel = d.get("nivel", "terço proximal da coxa")
+        txt = (f"Na região inguinal, identifica-se rede venosa ganglionar dilatada e tortuosa, em relação com "
+               f"linfonodo inguinal superficial{cal_txt}")
+        if d.get("perfurante_intranodal"):
+            txt += ", conectada à veia femoral por perfurante intranodal"
+        txt += f", com refluxo que se transmite à {dest} {_em(nivel)}, abaixo de junção safenofemoral competente."
+        if d.get("pelvico_negativo"):
+            txt += " Não foram identificados pontos de escape pélvicos nas topografias inguinal e perineal."
+        concl = f"Refluxo da {dest} alimentado por rede venosa ganglionar inguinal, com junção safenofemoral competente."
+        return txt, concl
+
+    return "", ""
+
+
+def _texto_hipoplasia_vsm(h):
+    """Texto e conclusão da hipoplasia/aplasia segmentar da VSM com derivação para canal extrafascial."""
+    trecho = _trecho(h.get("ini", ""), h.get("fim", ""))
+    aplasia = h.get("tipo") == "Aplasia"
+    cal = _fmt_s(h.get("calibre_mm", ""))
+    canal = h.get("canal", "veia tributária extrafascial")
+    cal_canal = _fmt_s(h.get("canal_calibre_mm", ""))
+    canal_ref = h.get("canal_refluxo", True)
+    fluxo = "refluxo" if canal_ref else "fluxo"
+
+    if aplasia:
+        txt = f"A veia safena magna apresenta aplasia segmentar {trecho}, com compartimento safeno desabitado."
+    else:
+        estado = ("permanecendo competente" if h.get("seg_competente", True)
+                  else "apresentando refluxo") + " no interior do compartimento safeno"
+        txt = (f"A veia safena magna apresenta hipoplasia segmentar {trecho}"
+               f"{f', com calibre de {cal} mm' if cal else ''}, {estado}.")
+    canal_txt = f"{canal}, de trajeto subcutâneo (fora do compartimento safeno)"
+    if cal_canal:
+        canal_txt += f" e calibre de {cal_canal} mm"
+    txt += f" Nesse segmento, o {fluxo} é derivado para {canal_txt}"
+    if h.get("destino") == "Retorna ao compartimento safeno":
+        txt += f", que retorna ao compartimento safeno {_em(h.get('retorno', ''))}"
+        if h.get("padrao_s"):
+            txt += ", configurando padrão tipo \"s\" (Caggiati e Ricci)"
+        txt += "."
+    else:
+        dest = h.get("desague", "").strip()
+        txt += (f", que drena para varizes {_de(dest) if dest.startswith('face') else 'em ' + dest}" if dest else "")
+        txt += ", sem reconexão com o tronco safeno."
+
+    concl = (f"{'Aplasia' if aplasia else 'Hipoplasia'} segmentar da veia safena magna ({trecho.split(' ', 1)[1]}), "
+             f"com derivação do {fluxo} para {canal} extrafascial.").replace("extrafascial extrafascial", "extrafascial")
+    return txt, concl
+
 # --- CONFIGURAÇÃO DA PÁGINA ---
 st.title("🌀 Assistente de Laudos: Duplex Scan Venoso de MMII")
 
@@ -534,6 +714,34 @@ for idx, m_nome in enumerate(membros_para_processar):
                 vsm_dados_mapeamento["tronco_refluxo"] = bool(st.session_state["segmentos_vsm_reg"][m_nome])
                 vsm_dados_mapeamento["segmentos_lista"] = st.session_state["segmentos_vsm_reg"][m_nome]
 
+                # Hipoplasia / aplasia segmentar da VSM (nomenclatura UIP: a VSM é a veia intracompartimental;
+                # a veia que corre fora do compartimento é uma tributária/acessória, não a safena "saindo" dele)
+                vsm_dados_mapeamento["hipoplasia"] = None
+                if st.toggle("Hipoplasia / aplasia segmentar da VSM", key=f"hipo_vsm_{m_nome}"):
+                    st.caption("A VSM é definida pela posição no compartimento safeno. Descreva o segmento "
+                               "hipoplásico/aplásico e o canal extrafascial que assume o fluxo — não 'safena saindo do compartimento'.")
+                    _h = {}
+                    hc1, hc2, hc3 = st.columns(3)
+                    with hc1: _h["tipo"] = st.radio("Tipo:", ["Hipoplasia", "Aplasia"], horizontal=True, key=f"hipo_tipo_{m_nome}")
+                    with hc2: _h["ini"] = st.selectbox("Início do segmento:", _NIVEIS_VSM, index=2, key=f"hipo_ini_{m_nome}")
+                    with hc3: _h["fim"] = st.selectbox("Fim do segmento:", _NIVEIS_VSM, index=4, key=f"hipo_fim_{m_nome}")
+                    if _h["tipo"] == "Hipoplasia":
+                        hc4, hc5 = st.columns(2)
+                        with hc4: _h["calibre_mm"] = st.text_input("Calibre da VSM no segmento (mm):", "", key=f"hipo_cal_{m_nome}")
+                        with hc5: _h["seg_competente"] = st.radio("VSM no segmento:", ["Competente", "Com refluxo"], horizontal=True, key=f"hipo_comp_{m_nome}") == "Competente"
+                    hc6, hc7, hc8 = st.columns(3)
+                    with hc6: _h["canal"] = st.selectbox("Canal extrafascial:", ["veia tributária extrafascial", "veia safena acessória paralela"], key=f"hipo_canal_{m_nome}")
+                    with hc7: _h["canal_calibre_mm"] = st.text_input("Calibre do canal (mm):", "", key=f"hipo_canal_cal_{m_nome}")
+                    with hc8: _h["canal_refluxo"] = st.radio("Canal com refluxo?", ["Sim", "Não"], horizontal=True, key=f"hipo_canal_ref_{m_nome}") == "Sim"
+                    _h["destino"] = st.radio("Destino do canal:", ["Retorna ao compartimento safeno", "Drena para varizes"], horizontal=True, key=f"hipo_dest_{m_nome}")
+                    if _h["destino"] == "Retorna ao compartimento safeno":
+                        hc9, hc10 = st.columns(2)
+                        with hc9: _h["retorno"] = st.selectbox("Retorna no:", _NIVEIS_VSM, index=4, key=f"hipo_ret_{m_nome}")
+                        with hc10: _h["padrao_s"] = st.checkbox("Citar padrão tipo \"s\" (Caggiati e Ricci)", key=f"hipo_s_{m_nome}")
+                    else:
+                        _h["desague"] = st.text_input("Varizes em:", "face medial da perna", key=f"hipo_des_{m_nome}")
+                    vsm_dados_mapeamento["hipoplasia"] = _h
+
             # Mensurações da Veia Safena Magna
             if "Pérvia" in vsm_status_geral:
                 st.markdown("**Mensurações da Veia Safena Magna (Diâmetros em mm):**")
@@ -988,10 +1196,10 @@ for idx, m_nome in enumerate(membros_para_processar):
                                     st.rerun()
 
                     st.markdown("<sub style='color: #444;'>Adicionar nova entrada:</sub>", unsafe_allow_html=True)
-                    _varext_tipo = st.radio(
+                    _varext_tipo = st.selectbox(
                         "Tipo:",
-                        ["Tributária incompetente", "Escape pélvico"],
-                        horizontal=True, key=f"varext_tipo_{m_nome}"
+                        ["Tributária incompetente", "Escape pélvico"] + _VAREXT_ESPECIAIS,
+                        key=f"varext_tipo_{m_nome}"
                     )
                     _varext_loc = ""
                     _varext_trib_ref = ""
@@ -999,6 +1207,70 @@ for idx, m_nome in enumerate(membros_para_processar):
                     _varext_trib_cm = ""
                     _varext_pelvico_ponto = ""
                     _varext_pelvico_dados = {}
+                    _varext_dados = {}
+
+                    if _varext_tipo in _VAREXT_ESPECIAIS:
+                        _ve1, _ve2 = st.columns(2)
+                        with _ve1:
+                            _varext_dados["calibre_mm"] = st.text_input("Calibre máximo (mm):", "", key=f"varext_esp_cal_{m_nome}")
+                        with _ve2:
+                            _varext_dados["refluxo_s"] = st.text_input("Duração do refluxo (s):", "", key=f"varext_esp_ref_{m_nome}")
+
+                    if _varext_tipo == _VAREXT_CIATICA:
+                        st.caption("Plexo tortuoso ao redor do nervo, entre os isquiotibiais. Se for tronco único, calibroso e "
+                                   "retilíneo (sobretudo com veia femoral hipoplásica), use 'Veia ciática persistente'.")
+                        _varext_dados["cranial"] = st.selectbox("Extensão cranial do refluxo:", _CIATICA_CRANIAL, key=f"varext_cia_cran_{m_nome}")
+                        _varext_dados["conexoes"] = st.multiselect(
+                            "Conexões distais:",
+                            ["a veia poplítea", "a veia safena parva (ou sua extensão cranial)", "a veia de Giacomini",
+                             "perfurante da face posterior da coxa", "a veia da fossa poplítea (Dodd)"],
+                            key=f"varext_cia_con_{m_nome}"
+                        )
+                        _varext_dados["desague"] = st.text_input("Alimenta varizes na:", "face posterior da perna", key=f"varext_cia_des_{m_nome}")
+                        _varext_dados["vsp_competente"] = st.checkbox("Reforçar no texto: VSP competente", value=False, key=f"varext_cia_vsp_{m_nome}")
+                        _varext_dados["pelvico"] = _varext_dados["cranial"].startswith("Estende-se")
+
+                    elif _varext_tipo == _VAREXT_PERSISTENTE:
+                        _vp1, _vp2 = st.columns(2)
+                        with _vp1:
+                            _varext_dados["vf_hipoplasica"] = st.checkbox("Veia femoral hipoplásica", key=f"varext_psv_vf_{m_nome}")
+                        with _vp2:
+                            if _varext_dados["vf_hipoplasica"]:
+                                _varext_dados["vf_calibre_mm"] = st.text_input("Calibre da veia femoral (mm):", "", key=f"varext_psv_vfcal_{m_nome}")
+
+                    elif _varext_tipo == _VAREXT_DODD:
+                        st.caption("Veia subcutânea paralela à VSP, com junção PRÓPRIA na veia poplítea (independente da JSP).")
+                        _vd1, _vd2, _vd3 = st.columns(3)
+                        with _vd1:
+                            _varext_dados["posicao"] = st.selectbox("Trajeto em relação à VSP:", ["posterolateral", "posteromedial", "posterior"], key=f"varext_dodd_pos_{m_nome}")
+                        with _vd2:
+                            _varext_dados["juncao_pos"] = st.radio("Junção em relação à prega:", ["acima", "abaixo", "ao nível"], horizontal=True, key=f"varext_dodd_jpos_{m_nome}")
+                        with _vd3:
+                            _varext_dados["juncao_cm"] = st.text_input("Distância da prega (cm):", "", key=f"varext_dodd_jcm_{m_nome}")
+                        _varext_dados["desague"] = st.text_input("Alimenta varizes na:", "face posterolateral da perna", key=f"varext_dodd_des_{m_nome}")
+                        _varext_dados["vsp_competente"] = st.checkbox("Reforçar no texto: VSP competente", value=False, key=f"varext_dodd_vsp_{m_nome}")
+
+                    elif _varext_tipo == _VAREXT_ACESS_VSP:
+                        st.caption("Extrafascial, paralela à VSP, SEM junção poplítea própria — conecta-se ao tronco da VSP.")
+                        _va1, _va2 = st.columns(2)
+                        with _va1:
+                            _varext_dados["posicao"] = st.selectbox("Trajeto em relação à VSP:", ["posterolateral", "posteromedial", "lateral"], key=f"varext_avsp_pos_{m_nome}")
+                        with _va2:
+                            _varext_dados["nivel_conexao"] = st.selectbox(
+                                "Conecta-se à VSP no:",
+                                ["fossa poplítea", "terço proximal da perna", "terço médio da perna", "terço distal da perna"],
+                                index=1, key=f"varext_avsp_niv_{m_nome}"
+                            )
+                        _varext_dados["desague"] = st.text_input("Alimenta varizes na:", "face posterolateral da perna", key=f"varext_avsp_des_{m_nome}")
+
+                    elif _varext_tipo == _VAREXT_GANGLIONAR:
+                        _vg1, _vg2 = st.columns(2)
+                        with _vg1:
+                            _varext_dados["destino"] = st.selectbox("Refluxo transmitido à:", ["veia safena magna", "veia safena acessória anterior"], key=f"varext_gang_dest_{m_nome}")
+                        with _vg2:
+                            _varext_dados["nivel"] = st.selectbox("No:", ["terço proximal da coxa", "terço médio da coxa"], key=f"varext_gang_niv_{m_nome}")
+                        _varext_dados["perfurante_intranodal"] = st.checkbox("Perfurante intranodal para a veia femoral identificada", value=True, key=f"varext_gang_perf_{m_nome}")
+                        _varext_dados["pelvico_negativo"] = st.checkbox("Pontos pélvicos inguinal e perineal pesquisados e negativos", key=f"varext_gang_pelv_{m_nome}")
 
                     if _varext_tipo == "Tributária incompetente":
                         _varext_loc = st.text_input("Localização das varizes:", "", key=f"varext_loc_{m_nome}")
@@ -1055,6 +1327,7 @@ for idx, m_nome in enumerate(membros_para_processar):
                             "trib_cm": _varext_trib_cm,
                             "pelvico_ponto": _varext_pelvico_ponto,
                             "pelvico_dados": _varext_pelvico_dados,
+                            "dados": _varext_dados,
                         })
                         st.rerun()
 
@@ -1795,7 +2068,7 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         else:
             if vm["jsf_status"] == "Competente":
                 add_p("A junção safenofemoral apresenta-se competente, sem evidências de refluxo valvar patológico.")
-                if not vm.get("tronco_refluxo", False):
+                if not vm.get("tronco_refluxo", False) and not vm.get("hipoplasia"):
                     add_p("A veia safena magna apresenta-se pérvia e competente, sem sinais de refluxo ao longo de seu trajeto.")
             else:
                 v_padrao = vm["jsf_valvulas"]
@@ -1859,6 +2132,11 @@ def construir_laudo_word(membros_lista, dados_m_dict):
                         else:
                             conclusoes_lista.append((m_nome, "Insuficiência segmentar da veia safena magna."))
                 add_p("O restante do trajeto da veia safena magna segue competente.")
+
+            if vm.get("hipoplasia"):
+                _h_txt, _h_concl = _texto_hipoplasia_vsm(vm["hipoplasia"])
+                add_p(_h_txt)
+                conclusoes_lista.append((m_nome, _h_concl))
 
         # Impressão das Medidas da VSM
         if "Pérvia" in vm.get("status_geral", ""):
@@ -2113,6 +2391,12 @@ def construir_laudo_word(membros_lista, dados_m_dict):
                         space_before=6
                     )
 
+            elif _ve_tipo in _VAREXT_ESPECIAIS:
+                _esp_txt, _esp_concl = _texto_varext_especial(_ve_tipo, _veitem.get("dados", {}))
+                if _esp_txt:
+                    add_p(_esp_txt, space_before=6)
+                    conclusoes_lista.append((m_nome, _esp_concl))
+
             # backward compat — old "Refluxo de origem ciática" / "Refluxo pélvico" entries
             elif _ve_tipo == "Refluxo de origem ciática":
                 _subtipo = _veitem.get("ciatica_subtipo", "")
@@ -2224,7 +2508,8 @@ def construir_laudo_word(membros_lista, dados_m_dict):
 
     if incluir_obs_pelvica:
         _tem_escape_pelvico = any(
-            _vi.get("tipo") == "Escape pélvico" and "Negativa" not in _vi.get("pelvico_ponto", "")
+            (_vi.get("tipo") == "Escape pélvico" and "Negativa" not in _vi.get("pelvico_ponto", ""))
+            or _vi.get("dados", {}).get("pelvico")
             for dm_obs in dados_m_dict.values()
             for _vi in dm_obs.get("varizes_extrassaf_dados", {}).get("lista", [])
         )
