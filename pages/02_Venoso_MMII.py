@@ -219,6 +219,71 @@ def _texto_varext_especial(tipo, d):
     return "", ""
 
 
+# --- EXTENSÃO CRANIAL DA VSP / VEIA DE GIACOMINI ---
+# Nomenclatura UIP: "extensão cranial da VSP"; chama-se veia de Giacomini quando se comunica com a VSM
+# (geralmente pela veia circunflexa posterior da coxa).
+_GIAC_TERM = {
+    "VSM (veia de Giacomini)": "vsm",
+    "Perfurante da face posterior da coxa": "perf",
+    "Veias glúteas (região glútea)": "glutea",
+    "Tributárias subcutâneas (sem terminação definida)": "trib",
+}
+_GIAC_FONTES = [
+    "veia safena magna (refluxo descendente pela veia de Giacomini)",
+    "veias glúteas / território pélvico",
+    "perfurante da face posterior da coxa",
+    "tributárias da face posterior da coxa",
+    "veias satélites do nervo ciático",
+]
+_GIAC_NIVEIS_COXA = ["terço distal da coxa", "terço médio da coxa", "terço proximal da coxa"]
+_GIAC_NIVEIS_VSP = ["fossa poplítea", "terço proximal da perna", "terço médio da perna",
+                    "terço distal da perna", "região maleolar lateral"]
+
+
+def _texto_giacomini(g, jsp_ausente):
+    """Retorna (texto, conclusão) da extensão cranial da VSP / veia de Giacomini."""
+    term = _GIAC_TERM.get(g.get("terminacao", ""), "trib")
+    nivel = g.get("nivel", "terço médio da coxa")
+    cal = _fmt_s(g.get("calibre_mm", ""))
+    cal_txt = f", com calibre de {cal} mm" if cal else ""
+    nome = "veia de Giacomini" if term == "vsm" else "extensão cranial da veia safena parva"
+
+    if jsp_ausente:
+        txt = (f"Junção safenopoplítea anatomicamente ausente, com continuação cranial da veia safena parva "
+               f"pela face posterior da coxa{cal_txt}")
+    else:
+        txt = (f"Além da junção safenopoplítea, a veia safena parva emite extensão cranial que ascende "
+               f"pela face posterior da coxa{cal_txt}")
+    txt += {
+        "vsm": f", comunicando-se com a veia safena magna {_em(nivel)} por meio da veia circunflexa posterior "
+               f"da coxa, configurando veia de Giacomini.",
+        "perf": f", terminando em veia perfurante da face posterior da coxa {_em(nivel)}.",
+        "glutea": ", estendendo-se até a região glútea, com comunicação com as veias glúteas.",
+        "trib": f", terminando em tributárias subcutâneas da face posterior da coxa {_em(nivel)}.",
+    }[term]
+
+    if not g.get("refluxo"):
+        txt += " Apresenta fluxo anterógrado, sem refluxo às manobras provocativas."
+        concl = ("Veia de Giacomini (extensão cranial da veia safena parva comunicante com a veia safena magna), "
+                 "pérvia e competente." if term == "vsm" else "")
+        return txt, concl
+
+    ref = _fmt_s(g.get("refluxo_s", ""))
+    fonte = g.get("fonte", _GIAC_FONTES[0])
+    fonte_txt = "a partir da veia safena magna" if fonte.startswith("veia safena magna") else f"alimentado por {fonte}"
+    txt += f" Apresenta refluxo descendente{f' de {ref} s' if ref else ''}, {fonte_txt}"
+    if g.get("destino") == "Tronco da VSP":
+        ate = g.get("vsp_ate", "terço médio da perna")
+        txt += f", que se transmite ao tronco da veia safena parva até {'a ' if ate.startswith(('região', 'fossa')) else 'o '}{ate}."
+        dest_concl = ", com transmissão ao tronco da veia safena parva"
+    else:
+        txt += (", que drena para tributárias varicosas da face posterior da coxa e da perna, "
+                "permanecendo a veia safena parva competente.")
+        dest_concl = ", alimentando tributárias varicosas da face posterior (veia safena parva competente)"
+    concl = f"Refluxo descendente na {nome}, {fonte_txt}{dest_concl}."
+    return txt, concl
+
+
 def _texto_hipoplasia_vsm(h):
     """Texto e conclusão da hipoplasia/aplasia segmentar da VSM com derivação para canal extrafascial."""
     trecho = _trecho(h.get("ini", ""), h.get("fim", ""))
@@ -791,6 +856,40 @@ for idx, m_nome in enumerate(membros_para_processar):
                 st.markdown("**Avaliação da Junção Safenopoplítea (JSP):**")
                 jsp_status = st.radio("Status da JSP:", ["Competente", "Incompetente", "Ausente"], horizontal=True, key=f"jsp_status_{m_nome}")
                 vsp_dados_form["jsp_status"] = jsp_status
+
+                # Extensão cranial da VSP / veia de Giacomini
+                vsp_dados_form["giacomini"] = None
+                if jsp_status == "Ausente":
+                    st.markdown("**Extensão cranial da VSP / veia de Giacomini:**")
+                if jsp_status == "Ausente" or st.toggle("Extensão cranial da VSP / veia de Giacomini",
+                                                         key=f"giac_tog_{m_nome}"):
+                    st.caption("Chame de veia de Giacomini só quando a extensão cranial se comunica com a VSM. "
+                               "Refluxo na extensão é sempre descendente: identifique de onde vem e para onde vai.")
+                    _g = {}
+                    gc1, gc2, gc3 = st.columns(3)
+                    with gc1: _g["terminacao"] = st.selectbox("Terminação cranial:", list(_GIAC_TERM), key=f"giac_term_{m_nome}")
+                    with gc2:
+                        if _GIAC_TERM[_g["terminacao"]] != "glutea":
+                            _g["nivel"] = st.selectbox("Nível:", _GIAC_NIVEIS_COXA, index=1, key=f"giac_niv_{m_nome}")
+                    with gc3: _g["calibre_mm"] = st.text_input("Calibre (mm):", "", key=f"giac_cal_{m_nome}")
+                    _g["refluxo"] = st.radio("Fluxo:", ["Anterógrado (competente)", "Refluxo descendente"], horizontal=True,
+                                             key=f"giac_flx_{m_nome}") == "Refluxo descendente"
+                    if _g["refluxo"]:
+                        gc4, gc5 = st.columns([2, 1])
+                        with gc4: _g["fonte"] = st.selectbox("Fonte do refluxo:", _GIAC_FONTES, key=f"giac_fonte_{m_nome}")
+                        with gc5: _g["refluxo_s"] = st.text_input("Duração do refluxo (s):", "", key=f"giac_ref_s_{m_nome}")
+                        gc6, gc7 = st.columns(2)
+                        with gc6: _g["destino"] = st.radio("Refluxo segue para:", ["Tronco da VSP", "Tributárias (VSP competente)"],
+                                                           horizontal=True, key=f"giac_dest_{m_nome}")
+                        with gc7:
+                            if _g["destino"] == "Tronco da VSP":
+                                _g["vsp_ate"] = st.selectbox("Na VSP, até:", _GIAC_NIVEIS_VSP, index=2, key=f"giac_ate_{m_nome}")
+                        if _g["fonte"].startswith("veia safena magna"):
+                            st.info("Fonte na VSM: registre também, na seção 2.1, o segmento incompetente da VSM até a "
+                                    "comunicação com a Giacomini (origem: 'Veia de Giacomini incompetente' não se aplica aqui).")
+                        if _g["fonte"].startswith("veias glúteas"):
+                            st.info("Fonte glútea/pélvica: considere ativar a observação de complementação pélvica na barra lateral.")
+                    vsp_dados_form["giacomini"] = _g
 
                 if jsp_status == "Incompetente":
                     cvsp_1, cvsp_2 = st.columns(2)
@@ -1614,13 +1713,15 @@ def gerar_cartografia_venosa(m_nome, dados_m, paciente):
                      va='center', color='#AAAAAA', style='italic')
     else:
         vsp_incomp = "JSP Incompetente" in vsp_temp
-        giacomini  = "extensão cranial" in vsp_temp
+        _giac_c    = vsp_d.get("giacomini")
+        giacomini  = "extensão cranial" in vsp_temp or bool(_giac_c)
         jsp_cor    = '#C0392B' if vsp_incomp else '#1565C0'
 
         # extensão cranial / Giacomini
         if giacomini:
             ax_post.plot([VSP_X, VSP_X], [JSP_H, JSP_H + 17],
-                         color='#8E44AD', lw=2.5, ls='--', zorder=5)
+                         color='#C0392B' if (_giac_c or {}).get("refluxo") else '#8E44AD',
+                         lw=2.5, ls='--', zorder=5)
             ax_post.text(VSP_X + 0.4, JSP_H + 8, "Giacomini",
                          fontsize=7, va='center', color='#8E44AD')
 
@@ -2157,19 +2258,33 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         else:
             # Pérvia / Presente
             jsp_st = vsp_d.get("jsp_status", "Competente")
+            _giac = vsp_d.get("giacomini")
+            _giac_reflui_vsp = bool(_giac and _giac.get("refluxo") and _giac.get("destino") == "Tronco da VSP")
             if "Giacomini" in jsp_st or jsp_st == "Ausente":
-                add_p("Junção safenopoplítea anatomicamente ausente. Observa-se extensão cranial da veia safena parva cursando no plano fascial posterior da coxa.")
-                if not vsp_d.get("tronco_refluxo", False):
+                if _giac:
+                    _g_txt, _g_concl = _texto_giacomini(_giac, jsp_ausente=True)
+                    add_p(_g_txt)
+                    if _g_concl:
+                        conclusoes_lista.append((m_nome, _g_concl))
+                else:
+                    add_p("Junção safenopoplítea anatomicamente ausente. Observa-se extensão cranial da veia safena parva cursando no plano fascial posterior da coxa.")
+                if not vsp_d.get("tronco_refluxo", False) and not _giac_reflui_vsp:
                     add_p("A veia safena parva segue pérvia e competente por toda sua extensão.")
             elif jsp_st == "Competente":
                 add_p("A junção safenopoplítea apresenta-se competente, sem evidências de refluxo valvar patológico.")
-                if not vsp_d.get("tronco_refluxo", False):
+                if not vsp_d.get("tronco_refluxo", False) and not _giac_reflui_vsp:
                     add_p("A veia safena parva apresenta-se pérvia e competente, sem sinais de refluxo ao longo de seu trajeto.")
             else:
                 des_vsp = vsp_d.get("desague_tipo", "tributárias epifasciais varicosas")
                 loc_vsp = vsp_d.get("localizacao_desague", "terço médio da perna")
                 add_p(f"Junção safenopoplítea (JSP) incompetente, gerando refluxo valvar patológico na veia safena parva. O refluxo apresenta deságue para {des_vsp} na altura do/da {loc_vsp}.")
                 conclusoes_lista.append((m_nome, "Insuficiência da junção safenopoplítea com refluxo na veia safena parva."))
+
+            if _giac and not ("Giacomini" in jsp_st or jsp_st == "Ausente"):
+                _g_txt, _g_concl = _texto_giacomini(_giac, jsp_ausente=False)
+                add_p(_g_txt)
+                if _g_concl:
+                    conclusoes_lista.append((m_nome, _g_concl))
 
             if vsp_d.get("tronco_refluxo") and vsp_d.get("segmentos_lista"):
                 def _fmt_ref_vsp_doc(ref, pos, cm):
@@ -2512,6 +2627,10 @@ def construir_laudo_word(membros_lista, dados_m_dict):
             or _vi.get("dados", {}).get("pelvico")
             for dm_obs in dados_m_dict.values()
             for _vi in dm_obs.get("varizes_extrassaf_dados", {}).get("lista", [])
+        ) or any(
+            str(((dm_obs.get("vsp_dados_input") or {}).get("giacomini") or {}).get("fonte", "")).startswith("veias glúteas")
+            and ((dm_obs.get("vsp_dados_input") or {}).get("giacomini") or {}).get("refluxo")
+            for dm_obs in dados_m_dict.values()
         )
         if _tem_escape_pelvico:
             add_p(_OBS_PELVICA, space_before=8, italic=True)
