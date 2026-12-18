@@ -4,6 +4,11 @@ from docx import Document
 from docx.shared import Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from io import BytesIO
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import lipedema as lip  # noqa: E402
 
 # Limiares clínicos centralizados — ajuste aqui se a referência mudar
 LIMIARES = {
@@ -1520,6 +1525,12 @@ for idx, m_nome in enumerate(membros_para_processar):
 
 st.markdown("---")
 
+# --- AVALIAÇÃO DE LIPEDEMA (opcional, somente no mapeamento venoso) ---
+dados_lipedema = None
+if modo_laudo == "Mapeamento Venoso":
+    dados_lipedema = lip.render_ui(membros_para_processar)
+    st.markdown("---")
+
 # --- FUNÇÃO DE CARTOGRAFIA VENOSA ---
 def gerar_cartografia_venosa(m_nome, dados_m, paciente):
     import matplotlib.pyplot as plt
@@ -2115,6 +2126,8 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         add_p(f" {nome_paciente}", bold_pre="Paciente:")
     add_p("TÉCNICA", space_before=12, space_after=6)
     add_p("Exame realizado com o paciente em ortostase, utilizando transdutor linear de alta frequência, com avaliação compressiva segmentar, mapeamento de fluxo em cores e análise espectral Doppler pulsado, sem limitações técnicas.", space_after=12)
+    if dados_lipedema:
+        add_p(lip.tecnica(dados_lipedema), space_after=12)
     
     conclusoes_lista = []
     _OBS_PELVICA = (
@@ -2590,6 +2603,29 @@ def construir_laudo_word(membros_lista, dados_m_dict):
                     add_p("Sinais ultrassonográficos compatíveis com edema intersticial / infiltração líquida no tecido subcutâneo.", bullet=True)
                     conclusoes_lista.append((m_nome, "Edema intersticial subcutâneo no membro avaliado."))
 
+    # AVALIAÇÃO DO TECIDO SUBCUTÂNEO (LIPEDEMA)
+    if dados_lipedema:
+        add_p("⸻", space_after=12)
+        add_p("AVALIAÇÃO DO TECIDO SUBCUTÂNEO — INVESTIGAÇÃO DE LIPEDEMA", space_after=6)
+        add_p("Espessura do conjunto dermo-hipodérmico (valores de referência: Amato et al., 2021; "
+              "↑ = acima da referência):", space_after=4)
+        _linhas_lip = lip.tabela(dados_lipedema, membros_lista)
+        _tbl_lip = doc.add_table(rows=len(_linhas_lip), cols=len(_linhas_lip[0]))
+        try:
+            _tbl_lip.style = 'Table Grid'
+        except KeyError:
+            pass
+        for _i, _linha in enumerate(_linhas_lip):
+            for _j, _cel in enumerate(_linha):
+                _tbl_lip.cell(_i, _j).text = _cel
+                for _run in _tbl_lip.cell(_i, _j).paragraphs[0].runs:
+                    _run.font.name = fonte_doc
+                    _run.font.size = Pt(max(tamanho_fonte - 1, 8))
+                    _run.bold = _i == 0
+        doc.add_paragraph().paragraph_format.space_after = Pt(4)
+        for _l in lip.relatorio(dados_lipedema):
+            add_p(_l)
+
     # IMPRESSÃO DIAGNÓSTICA (CONCLUSÃO)
     if quebrar_pagina_diag:
         doc.add_page_break()
@@ -2620,6 +2656,10 @@ def construir_laudo_word(membros_lista, dados_m_dict):
         for m_origem, conclusao_txt in _outras:
             prefixo = f"[{m_origem}] " if _bilateral else ""
             add_p(f"{prefixo}{conclusao_txt}", bullet=True)
+
+    if dados_lipedema:
+        for _c in lip.conclusoes(dados_lipedema, membros_lista):
+            add_p(_c, bullet=True)
 
     if incluir_obs_pelvica:
         _tem_escape_pelvico = any(
