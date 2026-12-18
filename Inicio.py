@@ -144,5 +144,32 @@ with col4:
     except Exception:
         st.markdown("🫘 **[Acessar módulo renal](./04_Arterias_Renais)**")
 
+col5, _c6, _c7, _c8 = st.columns(4, gap="large")
+with col5:
+    st.markdown(
+        """
+        <div style="
+            border: 1px solid #dde3f0;
+            border-radius: 8px;
+            padding: 1.2rem 1.4rem 0.8rem 1.4rem;
+            background: #fff;
+            min-height: 170px;
+        ">
+            <h4 style="margin-top: 0;">🩸 Duplex Scan Cavo-Ilíaco</h4>
+            <ul style="padding-left: 1.1rem; color: #444; font-size: 0.92rem;">
+                <li>Trombose aguda × alterações pós-trombóticas</li>
+                <li>May-Turner: razão de VPS e redução de diâmetro</li>
+                <li>Quebra-nozes anterior e posterior</li>
+                <li>Insuficiência venosa pélvica e pontos de fuga</li>
+            </ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    try:
+        st.page_link("pages/05_Cavo_Iliaco.py", label="Acessar módulo cavo-ilíaco →", icon="🩸")
+    except Exception:
+        st.markdown("🩸 **[Acessar módulo cavo-ilíaco](./05_Cavo_Iliaco)**")
+
 st.markdown("---")
 st.caption("Use o menu lateral para navegar entre os módulos.")
