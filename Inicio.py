@@ -144,7 +144,7 @@ with col4:
     except Exception:
         st.markdown("🫘 **[Acessar módulo renal](./04_Arterias_Renais)**")
 
-col5, _c6, _c7, _c8 = st.columns(4, gap="large")
+col5, col6, _c7, _c8 = st.columns(4, gap="large")
 with col5:
     st.markdown(
         """
@@ -170,6 +170,32 @@ with col5:
         st.page_link("pages/05_Cavo_Iliaco.py", label="Acessar módulo cavo-ilíaco →", icon="🩸")
     except Exception:
         st.markdown("🩸 **[Acessar módulo cavo-ilíaco](./05_Cavo_Iliaco)**")
+
+with col6:
+    st.markdown(
+        """
+        <div style="
+            border: 1px solid #dde3f0;
+            border-radius: 8px;
+            padding: 1.2rem 1.4rem 0.8rem 1.4rem;
+            background: #fff;
+            min-height: 170px;
+        ">
+            <h4 style="margin-top: 0;">🫀 Duplex Scan de Aorta e Ilíacas</h4>
+            <ul style="padding-left: 1.1rem; color: #444; font-size: 0.92rem;">
+                <li>Estenoses, oclusões e stents (razão de VPS)</li>
+                <li>Aneurismas com taxa de crescimento</li>
+                <li>Dissecção: falsa luz e origem dos ramos</li>
+                <li>Endopróteses, endoleaks e enxertos</li>
+            </ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    try:
+        st.page_link("pages/06_Aorta_Iliacas.py", label="Acessar módulo aortoilíaco →", icon="🫀")
+    except Exception:
+        st.markdown("🫀 **[Acessar módulo aortoilíaco](./06_Aorta_Iliacas)**")
 
 st.markdown("---")
 st.caption("Use o menu lateral para navegar entre os módulos.")
