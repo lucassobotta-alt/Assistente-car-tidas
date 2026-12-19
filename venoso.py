@@ -14,5 +14,6 @@ pg = st.navigation([
     st.Page("pages/04_Arterias_Renais.py",        title="Artérias Renais",    icon="🫘"),
     st.Page("pages/05_Cavo_Iliaco.py",            title="Cavo-Ilíaco",        icon="🩸"),
     st.Page("pages/06_Aorta_Iliacas.py",          title="Aorta e Ilíacas",    icon="🫀"),
+    st.Page("pages/07_Arterias_Temporais.py",     title="Artérias Temporais", icon="🩺"),
 ])
 pg.run()
