@@ -10,6 +10,7 @@ Aplicativo Streamlit para geração de laudos médicos em formato Word (.docx) p
 - **Duplex Scan de Artérias Renais** — aorta abdominal, artérias renais e rim transplantado
 - **Duplex Scan do Compartimento Cavo-Ilíaco** — trombose venosa, May-Turner, quebra-nozes e veias pélvicas
 - **Duplex Scan de Aorta e Artérias Ilíacas** — estenoses, aneurismas, dissecção, endopróteses (endoleaks) e enxertos
+- **Duplex Scan das Artérias Temporais** — pesquisa de arterite de células gigantes (halo, compressão, EMI, axilares)
 
 ## Como executar localmente
 
